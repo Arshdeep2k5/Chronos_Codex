@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import json
 import logging
+from pathlib import Path
+import subprocess
+import sys
 
 from rich.console import Console
 
@@ -39,14 +42,19 @@ class ActivitySynthesizer:
         db_store: MemoryStore,
         llm_provider: LLMProvider,
         reasoning_engine: ReasoningEngine,
+        workspace_path: str = ".",
     ) -> None:
         self.buffer = buffer
         self.db_store = db_store
         self.llm_provider = llm_provider
         self.reasoning_engine = reasoning_engine
+        self.workspace_path = Path(workspace_path).resolve()
 
     def should_synthesize(self) -> bool:
-        """Return whether buffered evidence forms a meaningful activity boundary."""
+        """Evaluate semantic boundaries before creating an engineering activity.
+        Git commits and explicit reports seal meaningful units of work.
+        This prevents noisy commits for isolated single-file edits.
+        """
         return any(
             self._block_has_enough_evidence(block)
             for block in ActivityBoundaryDetector().detect_boundaries(
@@ -73,11 +81,17 @@ class ActivitySynthesizer:
         buffered_items = self.buffer.get_buffered_items()
         detector = ActivityBoundaryDetector()
         task_blocks = detector.detect_boundaries(buffered_items)
+        eligible_blocks = [
+            block for block in task_blocks if self._block_has_enough_evidence(block)
+        ]
+        if not eligible_blocks:
+            return None
+        if not self._tests_pass():
+            return None
+
         last_activity: EngineeringActivity | None = None
 
-        for items in task_blocks:
-            if not self._block_has_enough_evidence(items):
-                continue
+        for items in eligible_blocks:
 
             provenance = (
                 "ACTIVE_CAPTURE"
@@ -116,6 +130,9 @@ class ActivitySynthesizer:
                 "intent_reasoning": intent_reasoning,
             }
             confidence = ConsistencyEngine.calculate_confidence(activity_payload, items)
+            if not self._commit_activity(summary):
+                continue
+
             activity = EngineeringActivity.model_construct(
                 session_id=self._session_id(items),
                 summary=summary,
@@ -133,6 +150,64 @@ class ActivitySynthesizer:
             last_activity = activity
 
         return last_activity
+
+    def _tests_pass(self) -> bool:
+        """Run the workspace test suite and report failures without raising."""
+        try:
+            result = subprocess.run(
+                ["pytest"],
+                cwd=self.workspace_path,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+        except FileNotFoundError:
+            result = subprocess.run(
+                [sys.executable, "-m", "pytest"],
+                cwd=self.workspace_path,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+
+        if result.returncode == 0:
+            return True
+
+        details = (result.stderr or result.stdout).strip()
+        console.print(
+            "[bold yellow]Chronos synthesis aborted: tests failed; evidence remains buffered.[/bold yellow]"
+        )
+        if details:
+            logger.warning("Automatic test verification failed: %s", details)
+        return False
+
+    def _commit_activity(self, summary: str) -> bool:
+        """Stage the workspace and create the activity's autonomous Git commit."""
+        commit_message = f"feat: {summary.strip()}"
+        try:
+            subprocess.run(
+                ["git", "add", "."],
+                cwd=self.workspace_path,
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            subprocess.run(
+                ["git", "commit", "-m", commit_message],
+                cwd=self.workspace_path,
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+        except (FileNotFoundError, subprocess.CalledProcessError) as exc:
+            details = getattr(exc, "stderr", "") or str(exc)
+            console.print(
+                "[bold yellow]Chronos synthesis aborted: autonomous Git commit failed; "
+                "evidence remains buffered.[/bold yellow]"
+            )
+            logger.warning("Automatic Git commit failed: %s", details)
+            return False
+        return True
 
     @staticmethod
     def _build_manifest(

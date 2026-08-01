@@ -7,6 +7,7 @@ from openai import OpenAI
 from .provider import LLMProvider
 
 
+# Fallback provider used when Groq and Gemini credentials are unavailable.
 class OpenAIProvider(LLMProvider):
     """Use OpenAI Chat Completions to extract and explain engineering memory."""
 

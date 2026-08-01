@@ -15,6 +15,7 @@ class FileSystemCollector(EvidenceCollector):
     """Collect non-binary file modifications from a workspace recursively."""
 
     collector_id = "filesystem_collector"
+    # Binary files and dependency/cache folders are excluded from collection.
     _IGNORED_DIRECTORIES = {".git", "__pycache__", "node_modules"}
 
     def __init__(self, workspace_path: str, buffer: EvidenceBuffer) -> None:

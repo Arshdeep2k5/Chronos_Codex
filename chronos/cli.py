@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections import Counter
 from pathlib import Path
+from threading import Event, Thread
 import time
 
 import typer
@@ -136,26 +137,44 @@ def run(path: str = ".") -> None:
     db_path, _ = _storage_paths()
     llm_provider = get_llm_provider()
     buffer = EvidenceBuffer()
-    db_store = MemoryStore(db_path)
     collector = FileSystemCollector(path, buffer)
-    reasoning_engine = ReasoningEngine(db_store, llm_provider)
-    synthesizer = ActivitySynthesizer(
-        buffer, db_store, llm_provider, reasoning_engine
-    )
+    stop_event = Event()
+
+    def synthesis_loop() -> None:
+        """Run SQLite-backed synthesis on its own thread-safe DB connection."""
+        db_store = MemoryStore(db_path)
+        reasoning_engine = ReasoningEngine(db_store, llm_provider)
+        synthesizer = ActivitySynthesizer(
+            buffer, db_store, llm_provider, reasoning_engine, workspace_path=path
+        )
+        try:
+            while not stop_event.is_set():
+                if synthesizer.should_synthesize():
+                    activity = synthesizer.synthesize_activity()
+                    if activity is not None:
+                        console.print(
+                            "[bold green]✓ Autonomous Git Commit created: "
+                            f"{activity.summary}[/bold green]"
+                        )
+                stop_event.wait(1)
+        finally:
+            db_store.close()
+
+    synthesis_thread = Thread(target=synthesis_loop, daemon=True)
     collector.start()
+    synthesis_thread.start()
     try:
         with console.status(
             "[bold green]Chronos daemon running. Collecting evidence silently...[/bold green]"
         ):
             while True:
-                if synthesizer.should_synthesize():
-                    synthesizer.synthesize_activity()
                 time.sleep(1)
     except KeyboardInterrupt:
         console.print("[yellow]Chronos daemon stopped.[/yellow]")
     finally:
+        stop_event.set()
+        synthesis_thread.join()
         collector.stop()
-        db_store.close()
 
 
 if __name__ == "__main__":
