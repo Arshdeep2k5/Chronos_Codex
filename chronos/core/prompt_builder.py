@@ -1,0 +1,63 @@
+"""Build bounded, historically informed prompts for coding assistants."""
+
+from __future__ import annotations
+
+from chronos.memory.models import ConfidenceState, EngineeringMemory, MemoryType
+
+
+class PromptBuilder:
+    """Transform retrieved engineering memories into a focused system prompt."""
+
+    @staticmethod
+    def build_context_prompt(
+        memories: list[EngineeringMemory], user_prompt: str
+    ) -> tuple[str, str]:
+        """Return a code-generation system prompt constrained by active memories.
+
+        Retrieval order represents semantic relevance, so the first eight active
+        memories are retained to keep the context bounded and relevant.
+        """
+        active_memories = [
+            memory
+            for memory in memories
+            if memory.status == ConfidenceState.ACTIVE
+        ][:8]
+        categories: dict[MemoryType, list[str]] = {
+            MemoryType.DECISION: [],
+            MemoryType.CONSTRAINT: [],
+            MemoryType.FAILURE: [],
+            MemoryType.PATTERN: [],
+        }
+        for memory in active_memories:
+            files = ", ".join(memory.evidence.files_affected) or "No file context"
+            categories[memory.type].append(f"- {memory.statement} (Files: {files})")
+
+        blocks = (
+            PromptBuilder._markdown_block(
+                "HISTORICAL DECISIONS", categories[MemoryType.DECISION]
+            ),
+            PromptBuilder._markdown_block(
+                "MANDATORY CONSTRAINTS", categories[MemoryType.CONSTRAINT]
+            ),
+            PromptBuilder._markdown_block("PAST FAILURES", categories[MemoryType.FAILURE]),
+            PromptBuilder._markdown_block(
+                "ENGINEERING PATTERNS", categories[MemoryType.PATTERN]
+            ),
+        )
+        system_prompt = "\n\n".join(
+            (
+                "You are an expert developer generating a solution for the user's "
+                "request. Treat the following engineering history as binding context: "
+                "strictly honor its historical decisions and mandatory constraints, "
+                "and avoid repeating documented past failures. Where history is "
+                "silent, use sound engineering judgment.",
+                *blocks,
+            )
+        )
+        return system_prompt, user_prompt
+
+    @staticmethod
+    def _markdown_block(title: str, entries: list[str]) -> str:
+        """Render one named history category, including an explicit empty state."""
+        content = "\n".join(entries) if entries else "- No applicable active memories."
+        return f"## {title}\n{content}"

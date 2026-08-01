@@ -1,0 +1,199 @@
+"""Unit and integration coverage for the core Chronos engine."""
+
+from __future__ import annotations
+
+from concurrent.futures import ThreadPoolExecutor
+import json
+from pathlib import Path
+import sys
+
+# The repository's package root is one level above this test module.
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from chronos.core.evidence.base import EvidenceBuffer
+from chronos.core.evidence.models import (
+    EngineeringActivity,
+    EvidenceItem,
+    EvidenceKind,
+)
+from chronos.core.llm.mock import MockProvider
+from chronos.core.prompt_builder import PromptBuilder
+from chronos.core.reasoning import ReasoningEngine
+from chronos.core.synthesizer import ActivitySynthesizer
+from chronos.memory.models import (
+    ConfidenceState,
+    EngineeringMemory,
+    Evidence,
+    MemoryType,
+)
+from chronos.memory.schema import MemoryStore
+
+
+def _memory(
+    memory_type: MemoryType,
+    statement: str,
+    confidence_score: float = 0.9,
+    file_path: str = "payments.py",
+) -> EngineeringMemory:
+    """Create a small, valid memory fixture."""
+    return EngineeringMemory(
+        type=memory_type,
+        statement=statement,
+        confidence_score=confidence_score,
+        evidence=Evidence(
+            commit_hash="commit-123",
+            files_affected=[file_path],
+            source_type="commit",
+        ),
+    )
+
+
+def test_memory_status_validation() -> None:
+    """Confidence thresholds should always derive the correct status."""
+    assert _memory(MemoryType.DECISION, "High confidence decision", 0.8).status == ConfidenceState.ACTIVE
+    assert _memory(MemoryType.CONSTRAINT, "Medium confidence constraint", 0.5).status == ConfidenceState.UNVERIFIED
+    assert _memory(MemoryType.FAILURE, "Low confidence failure", 0.49).status == ConfidenceState.IGNORED
+
+
+def test_evidence_models() -> None:
+    """Evidence and synthesized activity models should create UUID-backed records."""
+    item = EvidenceItem(
+        collector_id="test_collector",
+        kind=EvidenceKind.FILE_MODIFICATION,
+        payload={"path": "chronos/core/query.py", "operation": "modified"},
+    )
+    activity = EngineeringActivity(
+        session_id="session-1",
+        summary="Added semantic memory retrieval.",
+        intent_reasoning="Developers need concise context for related code.",
+        provenance="EXPLICIT_AGENT_REPORT",
+        evidence_ids=[item.id],
+        files_affected=["chronos/core/query.py"],
+    )
+
+    assert item.id
+    assert item.timestamp.tzinfo is not None
+    assert activity.id
+    assert activity.evidence_ids == [item.id]
+    assert activity.created_at.tzinfo is not None
+
+
+def test_evidence_buffer() -> None:
+    """The buffer should safely accumulate and selectively clear concurrent items."""
+    buffer = EvidenceBuffer()
+    items = [
+        EvidenceItem(
+            collector_id="test_collector",
+            kind=EvidenceKind.FILE_MODIFICATION,
+            payload={"path": f"module_{index}.py"},
+        )
+        for index in range(10)
+    ]
+
+    with ThreadPoolExecutor(max_workers=4) as executor:
+        list(executor.map(buffer.add_item, items))
+
+    buffered = buffer.get_buffered_items()
+    assert {item.id for item in buffered} == {item.id for item in items}
+    buffer.clear_items([items[0].id, items[1].id])
+    assert {item.id for item in buffer.get_buffered_items()} == {
+        item.id for item in items[2:]
+    }
+
+
+def test_sqlite_memory_store(tmp_path) -> None:
+    """SQLite persistence should round-trip and retrieve memories by file."""
+    database_path = tmp_path / "chronos.db"
+    memory = _memory(
+        MemoryType.DECISION,
+        "Payment retries require database idempotency locks.",
+        file_path="payments.py",
+    )
+
+    with MemoryStore(str(database_path)) as store:
+        tables = {
+            row[0]
+            for row in store._connection.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table'"
+            )
+        }
+        assert {"memories", "evidence_files"}.issubset(tables)
+
+        store.save_memory(memory)
+        assert store.get_memory(memory.id) == memory
+        assert store.get_memories_by_file("payments.py") == [memory]
+        assert store.get_memories_by_file("unknown.py") == []
+
+
+def test_prompt_builder() -> None:
+    """Prompt construction should group headings and retain at most eight active items."""
+    memories = [
+        _memory(MemoryType.DECISION, "Decision one"),
+        _memory(MemoryType.CONSTRAINT, "Constraint one"),
+        _memory(MemoryType.FAILURE, "Failure one"),
+        _memory(MemoryType.PATTERN, "Pattern one"),
+        *[
+            _memory(MemoryType.DECISION, f"Decision {index}")
+            for index in range(2, 7)
+        ],
+    ]
+
+    system_prompt, user_prompt = PromptBuilder.build_context_prompt(
+        memories, "Implement safe payment retries"
+    )
+
+    for header in (
+        "HISTORICAL DECISIONS",
+        "MANDATORY CONSTRAINTS",
+        "PAST FAILURES",
+        "ENGINEERING PATTERNS",
+    ):
+        assert header in system_prompt
+    assert "Decision one" in system_prompt
+    assert "Decision 5" in system_prompt
+    assert "Decision 6" not in system_prompt
+    assert user_prompt == "Implement safe payment retries"
+
+
+def test_mock_llm_provider() -> None:
+    """The offline provider should emit parseable extraction JSON and an answer."""
+    provider = MockProvider()
+    extraction = json.loads(provider.extract_memories("system", "content"))
+    answer = provider.answer_question("system", "context", "question")
+
+    assert extraction == {"memories": []}
+    assert isinstance(answer, str)
+    assert "mock mode" in answer
+
+
+def test_synthesizer_trigger(tmp_path) -> None:
+    """Explicit explanations and Git commits should independently trigger synthesis."""
+    with MemoryStore(str(tmp_path / "chronos.db")) as store:
+        provider = MockProvider()
+        reasoning_engine = ReasoningEngine(store, provider)
+
+        explicit_buffer = EvidenceBuffer()
+        explicit_buffer.add_item(
+            EvidenceItem(
+                collector_id="test_collector",
+                kind=EvidenceKind.EXPLICIT_EXPLANATION,
+                payload={"text": "Documented why payment retries need locking."},
+            )
+        )
+        explicit_synthesizer = ActivitySynthesizer(
+            explicit_buffer, store, provider, reasoning_engine
+        )
+        assert explicit_synthesizer.should_synthesize()
+
+        commit_buffer = EvidenceBuffer()
+        commit_buffer.add_item(
+            EvidenceItem(
+                collector_id="test_collector",
+                kind=EvidenceKind.GIT_COMMIT,
+                payload={"commit_hash": "abc123"},
+            )
+        )
+        commit_synthesizer = ActivitySynthesizer(
+            commit_buffer, store, provider, reasoning_engine
+        )
+        assert commit_synthesizer.should_synthesize()

@@ -1,0 +1,44 @@
+"""Base interfaces and concurrent buffering for evidence collection."""
+
+from __future__ import annotations
+
+from abc import ABC, abstractmethod
+from threading import Lock
+
+from .models import EvidenceItem
+
+
+class EvidenceCollector(ABC):
+    """A lifecycle-managed source of normalized evidence items."""
+
+    @abstractmethod
+    def start(self) -> None:
+        """Begin collecting evidence."""
+
+    @abstractmethod
+    def stop(self) -> None:
+        """Stop collecting evidence and release collector resources."""
+
+
+class EvidenceBuffer:
+    """Thread-safe in-memory staging area for evidence awaiting synthesis."""
+
+    def __init__(self) -> None:
+        self._items: list[EvidenceItem] = []
+        self._lock = Lock()
+
+    def add_item(self, item: EvidenceItem) -> None:
+        """Append one normalized observation to the buffer."""
+        with self._lock:
+            self._items.append(item)
+
+    def get_buffered_items(self) -> list[EvidenceItem]:
+        """Return a snapshot without removing items being collected concurrently."""
+        with self._lock:
+            return list(self._items)
+
+    def clear_items(self, item_ids: list[str]) -> None:
+        """Remove only successfully processed item IDs from the buffer."""
+        processed_ids = set(item_ids)
+        with self._lock:
+            self._items = [item for item in self._items if item.id not in processed_ids]
