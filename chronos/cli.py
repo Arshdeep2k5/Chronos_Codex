@@ -6,8 +6,11 @@ from collections import Counter
 from pathlib import Path
 from threading import Event, Thread
 import time
+import sys
 
 import typer
+from git import Repo
+from git.exc import InvalidGitRepositoryError, NoSuchPathError
 from rich.console import Console
 from rich.panel import Panel
 from rich.table import Table
@@ -28,17 +31,54 @@ app = typer.Typer(help="Turn Git history into searchable engineering knowledge."
 console = Console()
 
 
-def _storage_paths() -> tuple[str, str]:
-    """Create and return Chronos's local SQLite and Chroma storage paths."""
-    storage_dir = Path.cwd() / ".chronos"
+def _storage_paths(project_path: Path | None = None) -> tuple[str, str]:
+    """Create and return Chronos storage paths for one detected project."""
+    storage_dir = (project_path or Path.cwd()).resolve() / ".chronos"
     storage_dir.mkdir(parents=True, exist_ok=True)
     return str(storage_dir / "chronos.db"), str(storage_dir / "chroma_store")
 
 
-def _build_query_engine(llm_provider: LLMProvider) -> QueryEngine:
+def _build_query_engine(
+    llm_provider: LLMProvider, project_path: Path | None = None
+) -> QueryEngine:
     """Create a query engine backed by storage in the current directory."""
-    db_path, chroma_path = _storage_paths()
+    db_path, chroma_path = _storage_paths(project_path)
     return QueryEngine(db_path, chroma_path, llm_provider)
+
+
+def _detect_project(path: str = ".") -> Path:
+    """Resolve a workspace path to its Git working-tree root."""
+    try:
+        repository = Repo(path, search_parent_directories=True)
+    except (InvalidGitRepositoryError, NoSuchPathError) as exc:
+        raise ValueError(
+            "Chronos must be run inside a Git repository. Initialize Git first "
+            "or run the command from an existing project."
+        ) from exc
+    if repository.working_tree_dir is None:
+        raise ValueError("Chronos does not support bare Git repositories.")
+    return Path(repository.working_tree_dir).resolve()
+
+
+def _startup_message(project_path: Path, memory_loaded: bool) -> str:
+    """Render a Unicode-rich startup summary with a legacy-console fallback."""
+    encoding = sys.stdout.encoding or "utf-8"
+    try:
+        "✓─".encode(encoding)
+        checkmark, rule = "✓", "────────────"
+    except UnicodeEncodeError:
+        checkmark, rule = "[ok]", "------------"
+
+    memory_state = f"{checkmark} loaded" if memory_loaded else f"{checkmark} initialized"
+    return (
+        "[bold green]Chronos[/bold green]\n"
+        f"{rule}\n\n"
+        f"Project: {project_path.name}\n"
+        f"Repository: {checkmark} detected\n"
+        f"Memory: {memory_state}\n"
+        f"Watcher: {checkmark} active\n\n"
+        "[bold]Chronos is watching...[/bold]"
+    )
 
 
 @app.command()
@@ -134,10 +174,18 @@ def codex(prompt: str) -> None:
 # Initiates the background evidence-collection daemon.
 def run(path: str = ".") -> None:
     """Run the local Chronos evidence-collection daemon until interrupted."""
-    db_path, _ = _storage_paths()
+    try:
+        project_path = _detect_project(path)
+    except ValueError as exc:
+        console.print(f"[bold red]{exc}[/bold red]")
+        raise typer.Exit(code=1) from exc
+
+    memory_database = project_path / ".chronos" / "chronos.db"
+    memory_loaded = memory_database.exists()
+    db_path, _ = _storage_paths(project_path)
     llm_provider = get_llm_provider()
     buffer = EvidenceBuffer()
-    collector = FileSystemCollector(path, buffer)
+    collector = FileSystemCollector(str(project_path), buffer)
     stop_event = Event()
 
     def synthesis_loop() -> None:
@@ -145,7 +193,11 @@ def run(path: str = ".") -> None:
         db_store = MemoryStore(db_path)
         reasoning_engine = ReasoningEngine(db_store, llm_provider)
         synthesizer = ActivitySynthesizer(
-            buffer, db_store, llm_provider, reasoning_engine, workspace_path=path
+            buffer,
+            db_store,
+            llm_provider,
+            reasoning_engine,
+            workspace_path=str(project_path),
         )
         try:
             while not stop_event.is_set():
@@ -163,6 +215,7 @@ def run(path: str = ".") -> None:
     synthesis_thread = Thread(target=synthesis_loop, daemon=True)
     collector.start()
     synthesis_thread.start()
+    console.print(_startup_message(project_path, memory_loaded))
     try:
         with console.status(
             "[bold green]Chronos daemon running. Collecting evidence silently...[/bold green]"
@@ -177,5 +230,41 @@ def run(path: str = ".") -> None:
         collector.stop()
 
 
-if __name__ == "__main__":
+def _reserved_command(command_name: str) -> None:
+    """Report a reserved CLI command without introducing partial behavior."""
+    console.print(
+        f"[yellow]chronos {command_name} is reserved for a future release.[/yellow]"
+    )
+
+
+@app.command()
+def init() -> None:
+    """Reserve project initialization for a future release."""
+    _reserved_command("init")
+
+
+@app.command()
+def status() -> None:
+    """Reserve daemon status inspection for a future release."""
+    _reserved_command("status")
+
+
+@app.command()
+def stop() -> None:
+    """Reserve daemon shutdown control for a future release."""
+    _reserved_command("stop")
+
+
+@app.command()
+def doctor() -> None:
+    """Reserve diagnostics for a future release."""
+    _reserved_command("doctor")
+
+
+def main() -> None:
+    """Run the Typer application used by the installed ``chronos`` command."""
     app()
+
+
+if __name__ == "__main__":
+    main()

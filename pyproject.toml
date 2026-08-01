@@ -1,0 +1,29 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "chronos-engineering-memory"
+version = "0.1.0"
+description = "Local Git-history and evidence middleware for engineering memory."
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "typer==0.15.1",
+    "click<8.2",
+    "rich==13.9.4",
+    "GitPython==3.1.44",
+    "chromadb==0.6.3",
+    "openai==1.59.7",
+    "pydantic==2.10.5",
+    "groq==0.14.0",
+    "google-generativeai==0.8.3",
+    "watchdog==6.0.0",
+]
+
+[project.scripts]
+chronos = "chronos.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["chronos*"]
+namespaces = true
