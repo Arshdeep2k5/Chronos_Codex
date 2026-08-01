@@ -130,6 +130,7 @@ def codex(prompt: str) -> None:
 
 
 @app.command()
+# Initiates the background evidence-collection daemon.
 def run(path: str = ".") -> None:
     """Run the local Chronos evidence-collection daemon until interrupted."""
     db_path, _ = _storage_paths()

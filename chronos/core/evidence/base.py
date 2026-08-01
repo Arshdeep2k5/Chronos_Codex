@@ -1,4 +1,12 @@
-"""Base interfaces and concurrent buffering for evidence collection."""
+"""Evidence collector plugin contracts and thread-safe staging infrastructure.
+
+``EvidenceCollector`` is the extension point for plugins that observe developer
+work from sources such as filesystem changes, MCP reports, commands, or Git.
+Collectors normalize those observations into ``EvidenceItem`` instances and
+publish them to ``EvidenceBuffer``. The buffer protects this handoff with a
+lock so asynchronous collectors and the activity synthesizer can operate
+without losing or corrupting evidence.
+"""
 
 from __future__ import annotations
 

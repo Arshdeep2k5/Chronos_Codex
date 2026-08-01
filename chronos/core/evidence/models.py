@@ -1,4 +1,11 @@
-"""Data models for raw evidence and synthesized engineering activities."""
+"""Immutable data primitives for Chronos's Evidence Framework.
+
+This module defines the normalized, append-only records that move through the
+Evidence Framework. ``EvidenceItem`` captures a single low-level observation
+from a collector, while ``EngineeringActivity`` preserves a synthesized unit of
+work and its provenance. These models intentionally separate raw observations
+from derived engineering memory so that later reasoning remains auditable.
+"""
 
 from __future__ import annotations
 

@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 import logging
 
+from rich.console import Console
+
 from chronos.core.evidence.base import EvidenceBuffer
 from chronos.core.evidence.models import EngineeringActivity, EvidenceItem, EvidenceKind
 from chronos.core.llm.provider import LLMProvider
@@ -12,6 +14,7 @@ from chronos.core.reasoning import ReasoningEngine
 from chronos.memory.schema import MemoryStore
 
 logger = logging.getLogger(__name__)
+console = Console()
 _SIGNIFICANT_FILE_BATCH_SIZE = 3
 _SYNTHESIS_PROMPT = """You synthesize raw developer-work evidence into one
 engineering activity. Return exactly JSON: {"summary": "...", "intent_reasoning": "..."}.
@@ -19,7 +22,14 @@ Both fields must be concise, factual, and based only on supplied evidence."""
 
 
 class ActivitySynthesizer:
-    """Turn meaningful evidence batches into stored activities and memories."""
+    """Turn meaningful evidence batches into stored activities and memories.
+
+    Synthesis is deliberately semantic rather than timer-only: an explicit MCP
+    explanation or a detected Git commit forms an immediate activity boundary,
+    while a sufficiently broad batch of file modifications is treated as a
+    coherent unit of work. This preserves high-signal engineering intent while
+    avoiding a database record for every individual filesystem event.
+    """
 
     def __init__(
         self,
@@ -55,11 +65,39 @@ class ActivitySynthesizer:
         items = self.buffer.get_buffered_items()
         if not items:
             return None
-        normalized_payloads = [item.model_dump(mode="json") for item in items]
+
+        MAX_PAYLOAD_CHARS = 25000
+        truncation_note = {
+            "note": "Further evidence truncated to fit LLM context limits."
+        }
+        normalized_payloads: list[dict[str, object]] = []
+        for item in items:
+            normalized_item = item.model_dump(mode="json")
+            candidate = normalized_payloads + [normalized_item]
+            if len(json.dumps(candidate)) > MAX_PAYLOAD_CHARS:
+                # Retain the largest complete prefix that still leaves room for
+                # an explicit truncation marker inside the safe payload budget.
+                while normalized_payloads and len(
+                    json.dumps(normalized_payloads + [truncation_note])
+                ) > MAX_PAYLOAD_CHARS:
+                    normalized_payloads.pop()
+                normalized_payloads.append(truncation_note)
+                break
+
+            normalized_payloads.append(normalized_item)
+
         try:
             response = self.llm_provider.extract_memories(
                 _SYNTHESIS_PROMPT, json.dumps(normalized_payloads)
             )
+        except Exception as exc:
+            console.print(
+                f"[bold red]Chronos synthesis provider error:[/bold red] {exc}"
+            )
+            logger.exception("LLM provider failed while synthesizing evidence")
+            return None
+
+        try:
             result = json.loads(response)
             summary = result["summary"]
             intent_reasoning = result["intent_reasoning"]
