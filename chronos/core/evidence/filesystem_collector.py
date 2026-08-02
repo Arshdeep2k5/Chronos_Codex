@@ -16,7 +16,18 @@ class FileSystemCollector(EvidenceCollector):
 
     collector_id = "filesystem_collector"
     # Binary files and dependency/cache folders are excluded from collection.
-    _IGNORED_DIRECTORIES = {".git", "__pycache__", "node_modules"}
+    _IGNORED_DIRECTORIES = {
+        ".chronos",
+        ".git",
+        ".mypy_cache",
+        ".pytest_cache",
+        ".venv",
+        "__pycache__",
+        "build",
+        "dist",
+        "node_modules",
+        "venv",
+    }
 
     def __init__(self, workspace_path: str, buffer: EvidenceBuffer) -> None:
         self.workspace_path = Path(workspace_path).resolve()

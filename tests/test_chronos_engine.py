@@ -16,6 +16,7 @@ from chronos.core.evidence.models import (
     EvidenceItem,
     EvidenceKind,
 )
+from chronos.core.llm.provider import LLMProvider
 from chronos.core.llm.mock import MockProvider
 from chronos.core.prompt_builder import PromptBuilder
 from chronos.core.reasoning import ReasoningEngine
@@ -197,3 +198,49 @@ def test_synthesizer_trigger(tmp_path) -> None:
             commit_buffer, store, provider, reasoning_engine
         )
         assert commit_synthesizer.should_synthesize()
+
+
+def test_git_status_filters_runtime_only_changes() -> None:
+    """Runtime directories should never make a commit cycle meaningful."""
+    status = "?? .chronos/chronos.db\n?? .pytest_cache/v/cache/nodeids\n M venv/lib.py\n"
+    assert not ActivitySynthesizer._status_has_meaningful_changes(status)
+
+
+def test_git_status_detects_source_file_changes() -> None:
+    """A source-file status line should remain eligible for commit processing."""
+    assert ActivitySynthesizer._status_has_meaningful_changes(" M chronos/core/query.py\n")
+
+
+def test_git_status_handles_empty_worktree() -> None:
+    """An empty porcelain response represents a normal no-change cycle."""
+    assert not ActivitySynthesizer._status_has_meaningful_changes("")
+
+
+def test_synthesizer_skips_clean_worktree_without_provider_call(tmp_path, monkeypatch) -> None:
+    """A clean cycle clears eligible evidence without synthesis or Git commit."""
+    class FailingProvider(LLMProvider):
+        def extract_memories(self, system_prompt: str, content: str) -> str:
+            raise AssertionError("provider must not run for a clean worktree")
+
+        def answer_question(self, system_prompt: str, context: str, question: str) -> str:
+            return ""
+
+    buffer = EvidenceBuffer()
+    buffer.add_item(
+        EvidenceItem(
+            collector_id="test",
+            kind=EvidenceKind.EXPLICIT_EXPLANATION,
+            payload={"text": "Explain this intentional source change."},
+        )
+    )
+    provider = FailingProvider()
+    with MemoryStore(str(tmp_path / "chronos.db")) as store:
+        synthesizer = ActivitySynthesizer(
+            buffer, store, provider, ReasoningEngine(store, provider)
+        )
+        monkeypatch.setattr(synthesizer, "_tests_pass", lambda: True)
+        monkeypatch.setattr(
+            synthesizer, "_has_meaningful_repository_changes", lambda: False
+        )
+        assert synthesizer.synthesize_activity() is None
+    assert buffer.get_buffered_items() == []

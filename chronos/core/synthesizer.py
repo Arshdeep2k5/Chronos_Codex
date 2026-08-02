@@ -21,6 +21,18 @@ from chronos.memory.schema import MemoryStore
 logger = logging.getLogger(__name__)
 console = Console()
 _SIGNIFICANT_FILE_BATCH_SIZE = 3
+_RUNTIME_PATH_PARTS = {
+    ".chronos",
+    ".git",
+    ".mypy_cache",
+    ".pytest_cache",
+    ".venv",
+    "__pycache__",
+    "build",
+    "dist",
+    "node_modules",
+    "venv",
+}
 _SYNTHESIS_PROMPT = """You synthesize raw developer-work evidence into one
 engineering activity. Return exactly JSON: {"summary": "...", "intent_reasoning": "..."}.
 Both fields must be concise, factual, and based only on supplied evidence."""
@@ -88,6 +100,15 @@ class ActivitySynthesizer:
             return None
         if not self._tests_pass():
             return None
+        has_changes = self._has_meaningful_repository_changes()
+        if has_changes is None:
+            return None
+        if not has_changes:
+            self.buffer.clear_items(
+                [item.id for block in eligible_blocks for item in block]
+            )
+            logger.info("No meaningful repository changes detected.")
+            return None
 
         last_activity: EngineeringActivity | None = None
 
@@ -151,6 +172,37 @@ class ActivitySynthesizer:
 
         return last_activity
 
+    def _has_meaningful_repository_changes(self) -> bool | None:
+        """Check Git status while excluding Chronos and build runtime artifacts."""
+        try:
+            result = subprocess.run(
+                ["git", "status", "--porcelain"],
+                cwd=self.workspace_path,
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+        except (FileNotFoundError, subprocess.CalledProcessError) as exc:
+            details = getattr(exc, "stderr", "") or str(exc)
+            console.print(f"[bold red]Chronos Git status error:[/bold red] {details}")
+            logger.warning("Unable to determine meaningful Git changes: %s", details)
+            return None
+        return self._status_has_meaningful_changes(result.stdout)
+
+    @staticmethod
+    def _status_has_meaningful_changes(status_output: str) -> bool:
+        """Return whether porcelain output contains a non-runtime project path."""
+        for line in status_output.splitlines():
+            if len(line) < 4:
+                continue
+            path = line[3:].strip().strip('"').replace("\\", "/")
+            if " -> " in path:
+                path = path.rsplit(" -> ", 1)[-1]
+            path_parts = set(part.lower() for part in path.split("/") if part)
+            if not path_parts.intersection(_RUNTIME_PATH_PARTS):
+                return True
+        return False
+
     def _tests_pass(self) -> bool:
         """Run the workspace test suite and report failures without raising."""
         try:
@@ -200,11 +252,16 @@ class ActivitySynthesizer:
                 check=True,
             )
         except (FileNotFoundError, subprocess.CalledProcessError) as exc:
-            details = getattr(exc, "stderr", "") or str(exc)
+            stdout = getattr(exc, "stdout", "") or ""
+            stderr = getattr(exc, "stderr", "") or ""
+            details = "\n".join(
+                part for part in ("Git stdout:\n" + stdout if stdout else "", "Git stderr:\n" + stderr if stderr else "") if part
+            ) or str(exc)
             console.print(
                 "[bold yellow]Chronos synthesis aborted: autonomous Git commit failed; "
                 "evidence remains buffered.[/bold yellow]"
             )
+            console.print(f"[yellow]{details}[/yellow]")
             logger.warning("Automatic Git commit failed: %s", details)
             return False
         return True
