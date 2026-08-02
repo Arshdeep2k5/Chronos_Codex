@@ -27,3 +27,15 @@ def test_state_creation_and_stale_pid_cleanup(tmp_path: Path, monkeypatch) -> No
 
 def test_stop_reports_no_running_process(tmp_path: Path) -> None:
     assert not LifecycleManager(tmp_path).stop()
+
+
+def test_status_recovers_from_non_object_state(tmp_path: Path) -> None:
+    manager = LifecycleManager(tmp_path)
+    manager.state_dir.mkdir(parents=True)
+    manager.state_path.write_text("[]", encoding="utf-8")
+
+    state = manager.status(clean_stale=True)
+
+    assert state["running"] is False
+    assert state["status"] == "stopped"
+    assert manager._read_state()["status"] == "stopped"

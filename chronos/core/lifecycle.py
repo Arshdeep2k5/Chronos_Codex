@@ -105,9 +105,14 @@ class LifecycleManager:
 
     def _read_state(self) -> dict[str, object]:
         try:
-            return json.loads(self.state_path.read_text(encoding="utf-8"))
+            data = json.loads(self.state_path.read_text(encoding="utf-8"))
         except (FileNotFoundError, json.JSONDecodeError):
-            return {"status": "stopped", "project": self.project_path.name, "version": self.version}
+            data = None
+
+        if isinstance(data, dict):
+            return data
+
+        return {"status": "stopped", "project": self.project_path.name, "version": self.version}
 
     def _write_state(self, state: dict[str, object]) -> None:
         with self._lock:
