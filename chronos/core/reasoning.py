@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+from typing import TYPE_CHECKING
 
 from pydantic import ValidationError
 
@@ -11,6 +12,9 @@ from chronos.core.evidence.models import EngineeringActivity
 from chronos.core.llm.provider import LLMProvider
 from chronos.memory.models import EngineeringMemory, Evidence, MemoryType
 from chronos.memory.schema import MemoryStore
+
+if TYPE_CHECKING:
+    from chronos.core.query import QueryEngine
 
 logger = logging.getLogger(__name__)
 
@@ -24,9 +28,15 @@ Return {"memories": []} if no durable engineering memory is present."""
 class ReasoningEngine:
     """Use an LLM to convert an activity into relationally linked memories."""
 
-    def __init__(self, db_store: MemoryStore, llm_provider: LLMProvider) -> None:
+    def __init__(
+        self,
+        db_store: MemoryStore,
+        llm_provider: LLMProvider,
+        query_engine: "QueryEngine | None" = None,
+    ) -> None:
         self.db_store = db_store
         self.llm_provider = llm_provider
+        self.query_engine = query_engine
 
     def derive_memories_from_activity(
         self, activity: EngineeringActivity
@@ -70,4 +80,7 @@ class ReasoningEngine:
             self.db_store.save_memory(memory)
             self.db_store.link_activity_memory(activity.id, memory.id)
             derived.append(memory)
+
+        if derived and self.query_engine is not None:
+            self.query_engine.index_memories(derived)
         return derived

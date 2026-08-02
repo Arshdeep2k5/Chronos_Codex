@@ -208,7 +208,7 @@ def run(
 
     memory_database = project_path / ".chronos" / "chronos.db"
     memory_loaded = memory_database.exists()
-    db_path, _ = _storage_paths(project_path)
+    db_path, chroma_path = _storage_paths(project_path)
     lifecycle = LifecycleManager(project_path)
     try:
         lifecycle.prepare_start()
@@ -238,9 +238,10 @@ def run(
     stop_event = Event()
 
     def synthesis_loop() -> None:
-        """Run SQLite-backed synthesis on its own thread-safe DB connection."""
-        db_store = MemoryStore(db_path)
-        reasoning_engine = ReasoningEngine(db_store, llm_provider)
+        """Run synthesis and semantic indexing on an isolated store connection."""
+        query_engine = QueryEngine(db_path, chroma_path, llm_provider)
+        db_store = query_engine.memory_store
+        reasoning_engine = ReasoningEngine(db_store, llm_provider, query_engine)
         synthesizer = ActivitySynthesizer(
             buffer,
             db_store,
@@ -259,7 +260,7 @@ def run(
                         )
                 stop_event.wait(1)
         finally:
-            db_store.close()
+            query_engine.close()
 
     synthesis_thread = Thread(target=synthesis_loop, daemon=True)
     collector.start()

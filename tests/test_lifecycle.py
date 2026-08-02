@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+import os
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -39,3 +40,12 @@ def test_status_recovers_from_non_object_state(tmp_path: Path) -> None:
     assert state["running"] is False
     assert state["status"] == "stopped"
     assert manager._read_state()["status"] == "stopped"
+
+
+def test_windows_liveness_probe_handles_live_and_missing_pids() -> None:
+    """The Windows API probe avoids the unsupported os.kill(pid, 0) call."""
+    if os.name != "nt":
+        return
+
+    assert LifecycleManager.is_pid_alive(os.getpid())
+    assert not LifecycleManager.is_pid_alive(2_147_483_647)

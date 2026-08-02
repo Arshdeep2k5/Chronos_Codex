@@ -27,7 +27,10 @@ class QueryEngine:
         self.llm_provider = llm_provider
 
     def index_memories(self, memories: list[EngineeringMemory]) -> None:
-        """Persist memories in SQLite and upsert their semantic index entries."""
+        """Persist memories in SQLite and upsert matching semantic index entries.
+
+        SQLite remains the canonical record; Chroma stores only retrieval aids.
+        """
         if not memories:
             return
 

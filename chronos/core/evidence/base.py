@@ -31,6 +31,9 @@ class EvidenceCollector(ABC):
 class EvidenceBuffer:
     """Thread-safe in-memory staging area for evidence awaiting synthesis."""
 
+    # Collectors and synthesizers run on separate threads, so this buffer is
+    # the synchronization boundary for in-memory evidence.
+
     def __init__(self) -> None:
         self._items: list[EvidenceItem] = []
         self._lock = Lock()
