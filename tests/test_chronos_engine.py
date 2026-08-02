@@ -18,6 +18,8 @@ from chronos.core.evidence.models import (
 )
 from chronos.core.llm.provider import LLMProvider
 from chronos.core.llm.mock import MockProvider
+from chronos.core.context_builder import ContextBuilder
+from chronos.core.context_engine import ContextEngine, ContextRequest
 from chronos.core.prompt_builder import PromptBuilder
 from chronos.core.reasoning import ReasoningEngine
 from chronos.core.synthesizer import ActivitySynthesizer
@@ -244,3 +246,34 @@ def test_synthesizer_skips_clean_worktree_without_provider_call(tmp_path, monkey
         )
         assert synthesizer.synthesize_activity() is None
     assert buffer.get_buffered_items() == []
+
+
+def test_context_engine_ranks_and_selects_existing_query_results() -> None:
+    """Context generation should reuse query retrieval and cap selected memories."""
+    memories = [
+        _memory(MemoryType.DECISION, "Decision", file_path="api.py"),
+        _memory(MemoryType.CONSTRAINT, "Constraint", file_path="payments.py"),
+        _memory(MemoryType.FAILURE, "Failure", file_path="payments.py"),
+    ]
+
+    class FakeQueryEngine:
+        def retrieve_relevant_memories(self, query: str):
+            assert query == "update payments"
+            return memories
+
+    request = ContextRequest(
+        operation="edit", changed_files=["payments.py"], prompt="update payments"
+    )
+    result = ContextEngine(FakeQueryEngine()).generate_context(request)
+    assert [memory.type for memory in result.memories[:2]] == [
+        MemoryType.CONSTRAINT,
+        MemoryType.FAILURE,
+    ]
+    assert not result.warnings
+
+
+def test_context_builder_caps_eight_memories() -> None:
+    """Selection is bounded even when retrieval returns a larger result set."""
+    memories = [_memory(MemoryType.PATTERN, f"Pattern {index}") for index in range(10)]
+    selected = ContextBuilder.select(memories, ContextRequest(operation="summarize"))
+    assert len(selected) == 8

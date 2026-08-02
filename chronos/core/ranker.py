@@ -18,7 +18,7 @@ class ContextRanker:
     def score_and_sort(
         memories: list[EngineeringMemory], request: ContextRequest
     ) -> list[EngineeringMemory]:
-        active_paths = set(request.active_files)
+        active_paths = set(request.active_files) | set(request.changed_files)
         now = datetime.now(timezone.utc)
 
         def score(entry: tuple[int, EngineeringMemory]) -> float:

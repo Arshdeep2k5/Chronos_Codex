@@ -24,7 +24,6 @@ from chronos.core.evidence.filesystem_collector import FileSystemCollector
 from chronos.core.extractor import MemoryExtractor
 from chronos.core.llm.provider import LLMProvider, get_llm_provider
 from chronos.core.lifecycle import LifecycleManager
-from chronos.core.orchestrator import ContextOrchestrator
 from chronos.core.query import QueryEngine
 from chronos.core.reasoning import ReasoningEngine
 from chronos.core.synthesizer import ActivitySynthesizer
