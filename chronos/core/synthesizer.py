@@ -100,10 +100,10 @@ class ActivitySynthesizer:
             return None
         if not self._tests_pass():
             return None
-        has_changes = self._has_meaningful_repository_changes()
-        if has_changes is None:
+        meaningful_paths = self._meaningful_repository_paths()
+        if meaningful_paths is None:
             return None
-        if not has_changes:
+        if not meaningful_paths:
             self.buffer.clear_items(
                 [item.id for block in eligible_blocks for item in block]
             )
@@ -151,7 +151,7 @@ class ActivitySynthesizer:
                 "intent_reasoning": intent_reasoning,
             }
             confidence = ConsistencyEngine.calculate_confidence(activity_payload, items)
-            if not self._commit_activity(summary):
+            if not self._commit_activity(summary, meaningful_paths):
                 continue
 
             activity = EngineeringActivity(
@@ -172,8 +172,8 @@ class ActivitySynthesizer:
 
         return last_activity
 
-    def _has_meaningful_repository_changes(self) -> bool | None:
-        """Check Git status while excluding Chronos and build runtime artifacts."""
+    def _meaningful_repository_paths(self) -> list[str] | None:
+        """Return filtered Git-status paths, excluding runtime artifacts."""
         try:
             result = subprocess.run(
                 ["git", "status", "--porcelain"],
@@ -187,11 +187,22 @@ class ActivitySynthesizer:
             console.print(f"[bold red]Chronos Git status error:[/bold red] {details}")
             logger.warning("Unable to determine meaningful Git changes: %s", details)
             return None
-        return self._status_has_meaningful_changes(result.stdout)
+        return self._meaningful_paths_from_status(result.stdout)
+
+    def _has_meaningful_repository_changes(self) -> bool | None:
+        """Retain the existing Boolean status check for callers and tests."""
+        paths = self._meaningful_repository_paths()
+        return None if paths is None else bool(paths)
 
     @staticmethod
     def _status_has_meaningful_changes(status_output: str) -> bool:
         """Return whether porcelain output contains a non-runtime project path."""
+        return bool(ActivitySynthesizer._meaningful_paths_from_status(status_output))
+
+    @staticmethod
+    def _meaningful_paths_from_status(status_output: str) -> list[str]:
+        """Extract the existing filtered repository paths from porcelain output."""
+        paths: list[str] = []
         for line in status_output.splitlines():
             if len(line) < 4:
                 continue
@@ -199,9 +210,12 @@ class ActivitySynthesizer:
             if " -> " in path:
                 path = path.rsplit(" -> ", 1)[-1]
             path_parts = set(part.lower() for part in path.split("/") if part)
-            if not path_parts.intersection(_RUNTIME_PATH_PARTS):
-                return True
-        return False
+            if path_parts.intersection(_RUNTIME_PATH_PARTS):
+                continue
+            if any(part.endswith(".egg-info") for part in path_parts):
+                continue
+            paths.append(path)
+        return paths
 
     def _tests_pass(self) -> bool:
         """Run the workspace test suite and report failures without raising."""
@@ -233,12 +247,15 @@ class ActivitySynthesizer:
             logger.warning("Automatic test verification failed: %s", details)
         return False
 
-    def _commit_activity(self, summary: str) -> bool:
+    def _commit_activity(self, summary: str, meaningful_paths: list[str]) -> bool:
         """Stage the workspace and create the activity's autonomous Git commit."""
+        if not meaningful_paths:
+            logger.info("No meaningful repository changes detected.")
+            return True
         commit_message = f"feat: {summary.strip()}"
         try:
             subprocess.run(
-                ["git", "add", "."],
+                ["git", "add", "--", *meaningful_paths],
                 cwd=self.workspace_path,
                 capture_output=True,
                 text=True,

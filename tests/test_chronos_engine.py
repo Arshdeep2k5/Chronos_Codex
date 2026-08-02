@@ -242,7 +242,7 @@ def test_synthesizer_skips_clean_worktree_without_provider_call(tmp_path, monkey
         )
         monkeypatch.setattr(synthesizer, "_tests_pass", lambda: True)
         monkeypatch.setattr(
-            synthesizer, "_has_meaningful_repository_changes", lambda: False
+            synthesizer, "_meaningful_repository_paths", lambda: []
         )
         assert synthesizer.synthesize_activity() is None
     assert buffer.get_buffered_items() == []

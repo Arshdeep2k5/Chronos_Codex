@@ -22,3 +22,6 @@ chronos run
 
 Chronos detects the repository, loads or creates its local `.chronos` state,
 and starts watching the project. Stop the daemon with `Ctrl+C`.
+
+Chronos records high-signal engineering activity while leaving generated local
+runtime state outside its autonomous source-control commits.

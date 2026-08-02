@@ -1,4 +1,7 @@
-"""Prompt templates used by Chronos language-model providers."""
+"""Prompt templates used by Chronos language-model providers.
+
+Prompts remain centralized so every provider receives equivalent instructions.
+"""
 
 EXTRACTION_PROMPT = """You are an expert engineering historian. Analyze the
 provided Git commit message and file diffs to identify durable engineering
