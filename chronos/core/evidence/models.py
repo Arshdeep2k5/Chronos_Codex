@@ -49,7 +49,12 @@ class EngineeringActivity(BaseModel):
     session_id: str
     summary: str
     intent_reasoning: str
-    provenance: Literal["EXPLICIT_AGENT_REPORT", "INFERRED_ARCHAEOLOGY"]
+    provenance: Literal[
+        "EXPLICIT_AGENT_REPORT",
+        "INFERRED_ARCHAEOLOGY",
+        "ACTIVE_CAPTURE",
+        "INFERRED_INTENT",
+    ]
     evidence_ids: list[str] = Field(default_factory=list)
     files_affected: list[str] = Field(default_factory=list)
     created_at: datetime = Field(default_factory=_utc_now)

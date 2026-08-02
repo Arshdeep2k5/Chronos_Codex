@@ -154,7 +154,7 @@ class ActivitySynthesizer:
             if not self._commit_activity(summary):
                 continue
 
-            activity = EngineeringActivity.model_construct(
+            activity = EngineeringActivity(
                 session_id=self._session_id(items),
                 summary=summary,
                 intent_reasoning=intent_reasoning,
