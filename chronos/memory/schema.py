@@ -156,6 +156,46 @@ class MemoryStore:
         ).fetchall()
         return [self._memory_from_row(row) for row in rows]
 
+    def get_activities_for_memory_ids(
+        self, memory_ids: list[str], limit: int = 8
+    ) -> list["EngineeringActivity"]:
+        """Return immutable activities that produced the supplied memories."""
+        if not memory_ids or limit <= 0:
+            return []
+        placeholders = ", ".join("?" for _ in memory_ids)
+        rows = self._connection.execute(
+            f"""
+            SELECT DISTINCT activities.*
+            FROM activities
+            INNER JOIN activity_memories
+                ON activity_memories.activity_id = activities.id
+            WHERE activity_memories.memory_id IN ({placeholders})
+            ORDER BY activities.created_at DESC
+            LIMIT ?
+            """,
+            (*memory_ids, limit),
+        ).fetchall()
+        return [self._activity_from_row(row) for row in rows]
+
+    def get_activities_by_files(
+        self, file_paths: list[str], limit: int = 8
+    ) -> list["EngineeringActivity"]:
+        """Return recent activities whose recorded files intersect ``file_paths``."""
+        if not file_paths or limit <= 0:
+            return []
+        candidates = self._connection.execute(
+            "SELECT * FROM activities ORDER BY created_at DESC LIMIT ?", (limit * 8,)
+        ).fetchall()
+        requested = set(file_paths)
+        matches = []
+        for row in candidates:
+            activity = self._activity_from_row(row)
+            if requested.intersection(activity.files_affected):
+                matches.append(activity)
+            if len(matches) >= limit:
+                break
+        return matches
+
     def save_activity(self, activity: "EngineeringActivity") -> None:
         """Persist an immutable synthesized activity without overwriting prior data."""
         with self._connection:
@@ -206,6 +246,22 @@ class MemoryStore:
                 files_affected=files_affected,
                 source_type=row["source_type"],
             ),
+        )
+
+    @staticmethod
+    def _activity_from_row(row: sqlite3.Row) -> "EngineeringActivity":
+        """Reconstitute an immutable activity from its normalized row."""
+        from chronos.core.evidence.models import EngineeringActivity
+
+        return EngineeringActivity(
+            id=row["id"],
+            session_id=row["session_id"],
+            summary=row["summary"],
+            intent_reasoning=row["intent_reasoning"],
+            provenance=row["provenance"],
+            evidence_ids=json.loads(row["evidence_ids"]),
+            files_affected=json.loads(row["files_affected"]),
+            created_at=row["created_at"],
         )
 
     def close(self) -> None:

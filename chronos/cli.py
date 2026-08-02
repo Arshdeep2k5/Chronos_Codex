@@ -129,22 +129,14 @@ def explain(file_path: str) -> None:
                 prompt=f"Explain engineering history for {file_path}",
             )
         )
-        memories = context.memories or query_engine.explain_file(file_path)
     finally:
         query_engine.close()
 
-    if not memories:
+    if not context.memories and not context.evidence.source_evidence and not context.evidence.git_evidence:
         console.print(Panel(f"No engineering memory found for [bold]{file_path}[/bold]."))
         return
 
-    history = "\n\n".join(
-        f"[bold cyan]{memory.type.value.title()}[/bold cyan] "
-        f"([yellow]{memory.confidence_score:.2f}[/yellow])\n"
-        f"{memory.statement}\n"
-        f"[dim]Commit: {memory.evidence.commit_hash} | Files: "
-        f"{', '.join(memory.evidence.files_affected)}[/dim]"
-        for memory in memories
-    )
+    history = ContextRenderer.render_to_markdown(context)
     console.print(Panel(history, title=f"Engineering History: {file_path}", border_style="cyan"))
 
 

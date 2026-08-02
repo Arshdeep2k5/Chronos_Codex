@@ -20,6 +20,7 @@ from chronos.core.llm.provider import LLMProvider
 from chronos.core.llm.mock import MockProvider
 from chronos.core.context_builder import ContextBuilder
 from chronos.core.context_engine import ContextEngine, ContextRequest
+from chronos.core.query import SupportingEvidence
 from chronos.core.prompt_builder import PromptBuilder
 from chronos.core.reasoning import ReasoningEngine
 from chronos.core.synthesizer import ActivitySynthesizer
@@ -260,6 +261,11 @@ def test_context_engine_ranks_and_selects_existing_query_results() -> None:
         def retrieve_relevant_memories(self, query: str):
             assert query == "update payments"
             return memories
+
+        def retrieve_supporting_evidence(
+            self, memories, query: str, active_files, changed_files
+        ):
+            return SupportingEvidence()
 
     request = ContextRequest(
         operation="edit", changed_files=["payments.py"], prompt="update payments"
