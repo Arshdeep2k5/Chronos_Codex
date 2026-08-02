@@ -5,6 +5,8 @@ from __future__ import annotations
 import os
 from pathlib import Path
 import re
+import logging
+from threading import Event, Thread
 
 import chromadb
 from git import Repo
@@ -30,6 +32,8 @@ _IGNORED_SOURCE_DIRECTORIES = {
     "node_modules",
     "venv",
 }
+_CHROMA_QUERY_TIMEOUT_SECONDS = 5
+logger = logging.getLogger(__name__)
 
 
 class SourceEvidence(BaseModel):
@@ -115,17 +119,22 @@ class QueryEngine:
             return []
 
         result_limit = min(limit, self.collection.count())
-        results = self.collection.query(query_texts=[query], n_results=result_limit)
+        try:
+            results = self._query_chroma(query, result_limit)
+        except (RuntimeError, TimeoutError) as exc:
+            logger.warning("Chroma retrieval unavailable; using canonical SQLite fallback: %s", exc)
+            return self._lexical_fallback(query, limit)
         result_ids = results.get("ids", [[]])
         memory_ids = result_ids[0] if result_ids else []
 
-        return [
+        memories = [
             memory
             for memory_id in memory_ids
             if (memory := self.memory_store.get_memory(memory_id)) is not None
             and memory.status != ConfidenceState.IGNORED
             and memory.confidence_score >= 0.5
         ]
+        return memories or self._lexical_fallback(query, limit)
 
     def retrieve_supporting_evidence(
         self,
@@ -191,6 +200,45 @@ class QueryEngine:
     def close(self) -> None:
         """Release the relational database connection."""
         self.memory_store.close()
+
+    def _query_chroma(self, query: str, limit: int) -> dict[str, object]:
+        """Run a Chroma query without allowing an unavailable embedder to block the CLI."""
+        result: dict[str, object] = {}
+        failure: list[Exception] = []
+        completed = Event()
+
+        def perform_query() -> None:
+            try:
+                result.update(self.collection.query(query_texts=[query], n_results=limit))
+            except Exception as exc:  # Chroma may wrap backend/provider failures.
+                failure.append(exc)
+            finally:
+                completed.set()
+
+        thread = Thread(target=perform_query, daemon=True)
+        thread.start()
+        if not completed.wait(_CHROMA_QUERY_TIMEOUT_SECONDS):
+            raise TimeoutError("semantic embedding query exceeded the local timeout")
+        if failure:
+            raise RuntimeError(str(failure[0])) from failure[0]
+        return result
+
+    def _lexical_fallback(self, query: str, limit: int) -> list[EngineeringMemory]:
+        """Use canonical SQLite facts when semantic infrastructure is unavailable."""
+        query_terms = set(re.findall(r"[a-z0-9]+", query.lower().replace("_", " ")))
+        if not query_terms or limit <= 0:
+            return []
+
+        scored = []
+        for memory in self.memory_store.get_retrievable_memories():
+            haystack = " ".join(
+                [memory.statement, *memory.evidence.files_affected]
+            ).lower().replace("_", " ")
+            score = sum(term in haystack for term in query_terms)
+            if score:
+                scored.append((score, memory.confidence_score, memory))
+        scored.sort(key=lambda item: (item[0], item[1]), reverse=True)
+        return [memory for _, _, memory in scored[:limit]]
 
     @staticmethod
     def _workspace_from_db_path(db_path: str) -> Path:

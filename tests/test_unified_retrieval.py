@@ -99,3 +99,19 @@ def test_context_renderer_includes_grounded_evidence_sections() -> None:
     assert "## SOURCE EVIDENCE" in rendered
     assert "## RELATED COMPONENTS" in rendered
     assert "ReasoningEngine" in rendered
+
+
+def test_query_engine_uses_canonical_fallback_for_component_terms(tmp_path: Path) -> None:
+    """A missing semantic backend does not turn known engineering facts into an empty answer."""
+    store = MemoryStore(str(tmp_path / "chronos.db"))
+    try:
+        memory = _memory()
+        store.save_memory(memory)
+        engine = object.__new__(QueryEngine)
+        engine.memory_store = store
+
+        retrieved = engine._lexical_fallback("reasoning", limit=8)
+
+        assert retrieved == [memory]
+    finally:
+        store.close()

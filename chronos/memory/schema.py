@@ -156,6 +156,18 @@ class MemoryStore:
         ).fetchall()
         return [self._memory_from_row(row) for row in rows]
 
+    def get_retrievable_memories(self) -> list[EngineeringMemory]:
+        """Return canonical memories eligible for non-vector retrieval fallback."""
+        rows = self._connection.execute(
+            """
+            SELECT * FROM memories
+            WHERE status != ? AND confidence_score >= ?
+            ORDER BY rowid ASC
+            """,
+            ("IGNORED", 0.5),
+        ).fetchall()
+        return [self._memory_from_row(row) for row in rows]
+
     def get_activities_for_memory_ids(
         self, memory_ids: list[str], limit: int = 8
     ) -> list["EngineeringActivity"]:
