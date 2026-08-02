@@ -3,10 +3,32 @@
 from __future__ import annotations
 
 from enum import Enum
+import re
 from typing import Self
 from uuid import uuid4
 
 from pydantic import BaseModel, Field, model_validator
+
+_GENERIC_CHANGE_PATTERN = re.compile(
+    r"^(?:modified|modifications?|updated|changes?|refactored|added|removed|"
+    r"new\s+test\s+cases?|update\s+of)\b|^files?\s+(?:were\s+)?(?:modified|updated|changed)\b",
+    re.IGNORECASE,
+)
+_RATIONALE_PATTERN = re.compile(
+    r"\b(?:because|to\s+(?:ensure|avoid|prevent|enforce|support|keep|make)|"
+    r"requires?|ensures?|prevents?|enforces?|constraint|invariant|idempoten|"
+    r"synchroni[sz]|after\s+sqlite)\b",
+    re.IGNORECASE,
+)
+
+
+def is_durable_engineering_statement(statement: str) -> bool:
+    """Return whether text expresses engineering knowledge rather than a change log."""
+    normalized = " ".join(statement.split())
+    return bool(normalized) and not (
+        _GENERIC_CHANGE_PATTERN.search(normalized)
+        and not _RATIONALE_PATTERN.search(normalized)
+    )
 
 
 class MemoryType(str, Enum):

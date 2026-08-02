@@ -11,7 +11,12 @@ from pydantic import ValidationError
 
 from chronos.core.evidence.models import EngineeringActivity
 from chronos.core.llm.provider import LLMProvider
-from chronos.memory.models import EngineeringMemory, Evidence, MemoryType
+from chronos.memory.models import (
+    EngineeringMemory,
+    Evidence,
+    MemoryType,
+    is_durable_engineering_statement,
+)
 from chronos.memory.schema import MemoryStore
 
 if TYPE_CHECKING:
@@ -36,16 +41,6 @@ Return exactly JSON in this form:
 {"memories": [{"type": "decision|constraint|failure|pattern", "statement": "...", "confidence_score": 0.0}]}
 Return {"memories": []} if no durable engineering memory is present."""
 
-_GENERIC_CHANGE_PATTERN = re.compile(
-    r"^(?:modified|updated|changed|refactored|added|removed)\b|^files?\s+(?:were\s+)?(?:modified|updated|changed)\b",
-    re.IGNORECASE,
-)
-_RATIONALE_PATTERN = re.compile(
-    r"\b(?:because|to\s+(?:ensure|avoid|prevent|enforce|support|keep|make)|"
-    r"requires?|ensures?|prevents?|enforces?|constraint|invariant|idempoten|"
-    r"synchroni[sz]|after\s+sqlite)\b",
-    re.IGNORECASE,
-)
 
 
 class ReasoningEngine:
@@ -100,7 +95,7 @@ class ReasoningEngine:
                 logger.warning("Skipping malformed memory for activity %s: %s", activity.id, exc)
                 continue
 
-            if not self._is_durable_statement(memory.statement):
+            if not is_durable_engineering_statement(memory.statement):
                 logger.info("Skipping superficial memory for activity %s", activity.id)
                 continue
 
@@ -116,15 +111,6 @@ class ReasoningEngine:
         if derived and self.query_engine is not None:
             self.query_engine.index_memories(derived)
         return derived
-
-    @staticmethod
-    def _is_durable_statement(statement: str) -> bool:
-        """Reject filename-oriented change summaries without an engineering rationale."""
-        normalized = " ".join(statement.split())
-        return bool(normalized) and not (
-            _GENERIC_CHANGE_PATTERN.search(normalized)
-            and not _RATIONALE_PATTERN.search(normalized)
-        )
 
     def _find_overlapping_active_memory(
         self, candidate: EngineeringMemory

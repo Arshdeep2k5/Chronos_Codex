@@ -15,7 +15,11 @@ from pydantic import BaseModel, Field
 
 from chronos.core.evidence.models import EngineeringActivity
 from chronos.core.llm.provider import LLMProvider
-from chronos.memory.models import ConfidenceState, EngineeringMemory
+from chronos.memory.models import (
+    ConfidenceState,
+    EngineeringMemory,
+    is_durable_engineering_statement,
+)
 from chronos.memory.schema import MemoryStore
 from chronos.utils.prompts import ANSWER_PROMPT
 
@@ -133,6 +137,7 @@ class QueryEngine:
             if (memory := self.memory_store.get_memory(memory_id)) is not None
             and memory.status != ConfidenceState.IGNORED
             and memory.confidence_score >= 0.5
+            and is_durable_engineering_statement(memory.statement)
         ]
         return memories or self._lexical_fallback(query, limit)
 
@@ -231,6 +236,8 @@ class QueryEngine:
 
         scored = []
         for memory in self.memory_store.get_retrievable_memories():
+            if not is_durable_engineering_statement(memory.statement):
+                continue
             haystack = " ".join(
                 [memory.statement, *memory.evidence.files_affected]
             ).lower().replace("_", " ")
