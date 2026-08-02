@@ -25,3 +25,6 @@ and starts watching the project. Stop the daemon with `Ctrl+C`.
 
 Chronos records high-signal engineering activity while leaving generated local
 runtime state outside its autonomous source-control commits.
+
+For autonomous summaries and memory extraction, start the daemon from a shell
+that has one supported provider API key configured.

@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "chronos-engineering-memory"
 version = "0.1.0"
-description = "Local Git-history and evidence middleware for engineering memory."
+description = "Local evidence middleware that preserves reusable engineering memory."
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
