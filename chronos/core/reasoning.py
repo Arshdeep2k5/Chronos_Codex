@@ -110,7 +110,8 @@ class ReasoningEngine:
 
             self.db_store.save_memory(memory)
             self.db_store.link_activity_memory(activity.id, memory.id)
-            derived.append(memory)
+            if not any(existing_memory.id == memory.id for existing_memory in derived):
+                derived.append(memory)
 
         if derived and self.query_engine is not None:
             self.query_engine.index_memories(derived)

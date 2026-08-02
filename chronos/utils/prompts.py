@@ -14,8 +14,11 @@ Return exactly one JSON object with this schema:
 {"memories": [{"type": "decision|constraint|failure|pattern", "statement": "...", "confidence_score": 0.0}]}
 
 Each memory's type must be exactly one of: decision, constraint, failure, or
-pattern. Each statement must be concise, specific, and grounded in the
-provided evidence. confidence_score must be a number from 0.0 through 1.0.
+pattern. Each statement must be concise, specific, grounded in the provided
+evidence, and describe a reusable engineering fact or rationale. Do not emit
+filename-oriented summaries such as "Modified query.py", "Updated README", or
+"Files were updated" unless the diff proves a durable architectural decision.
+confidence_score must be a number from 0.0 through 1.0.
 If there are no meaningful engineering memories, return exactly:
 {"memories": []}
 """
