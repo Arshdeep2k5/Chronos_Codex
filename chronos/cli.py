@@ -87,7 +87,7 @@ def _startup_message(project_path: Path, memory_loaded: bool) -> str:
 
 
 @app.command()
-def index(repo_path: str = ".") -> None:
+def index(repo_path: str = typer.Argument(".")) -> None:
     """Mine a repository's commits and index their engineering memories."""
     try:
         archaeology = ArchaeologyEngine(repo_path)
@@ -268,7 +268,7 @@ def run(
         with console.status(
             "[bold green]Chronos daemon running. Collecting evidence silently...[/bold green]"
         ):
-            while True:
+            while not stop_event.is_set():
                 time.sleep(1)
     except KeyboardInterrupt:
         console.print("[yellow]Chronos daemon stopped.[/yellow]")

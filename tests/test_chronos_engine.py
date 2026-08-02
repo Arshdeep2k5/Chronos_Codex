@@ -11,12 +11,14 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from chronos.core.evidence.base import EvidenceBuffer
+from chronos.core.archaeology import RawCommitContext
+from chronos.core.extractor import MemoryExtractor
 from chronos.core.evidence.models import (
     EngineeringActivity,
     EvidenceItem,
     EvidenceKind,
 )
-from chronos.core.llm.provider import LLMProvider
+from chronos.core.llm.provider import LLMProvider, get_llm_provider
 from chronos.core.llm.mock import MockProvider
 from chronos.core.context_builder import ContextBuilder
 from chronos.core.context_engine import ContextEngine, ContextRequest
@@ -29,6 +31,8 @@ from chronos.memory.models import (
     EngineeringMemory,
     Evidence,
     MemoryType,
+    is_durable_engineering_statement,
+    normalize_memory_type,
 )
 from chronos.memory.schema import MemoryStore
 
@@ -57,6 +61,52 @@ def test_memory_status_validation() -> None:
     assert _memory(MemoryType.DECISION, "High confidence decision", 0.8).status == ConfidenceState.ACTIVE
     assert _memory(MemoryType.CONSTRAINT, "Medium confidence constraint", 0.5).status == ConfidenceState.UNVERIFIED
     assert _memory(MemoryType.FAILURE, "Low confidence failure", 0.49).status == ConfidenceState.IGNORED
+
+
+def test_memory_type_normalization() -> None:
+    """Provider-friendly type labels should map safely to the canonical enum."""
+    assert normalize_memory_type("implementation rationale") == MemoryType.DECISION
+    assert normalize_memory_type("design pattern") == MemoryType.PATTERN
+    assert normalize_memory_type("unknown category") is None
+
+
+def test_generic_change_summaries_are_not_durable_memories() -> None:
+    """Change-log language should stay out of canonical retrieval and timelines."""
+    assert not is_durable_engineering_statement("Refactor code in chronos/core")
+    assert not is_durable_engineering_statement("Files query.py and schema.py were modified")
+    assert not is_durable_engineering_statement("Multiple file modifications occurred")
+
+
+def test_extractor_normalizes_provider_memory_type_synonyms() -> None:
+    """A valid provider synonym must produce canonical memory instead of a warning."""
+    class RationaleProvider(LLMProvider):
+        def extract_memories(self, system_prompt: str, content: str) -> str:
+            return json.dumps(
+                {
+                    "memories": [
+                        {
+                            "type": "implementation rationale",
+                            "statement": "SQLite remains canonical during retrieval fallback.",
+                            "confidence_score": 0.9,
+                        }
+                    ]
+                }
+            )
+
+        def answer_question(self, system_prompt: str, context: str, question: str) -> str:
+            return ""
+
+    memories = MemoryExtractor(RationaleProvider()).process_commit(
+        RawCommitContext(
+            commit_hash="abc123",
+            message="feat: stabilize retrieval",
+            date="2026-01-01T00:00:00+00:00",
+            author="Chronos Test",
+            diffs={"chronos/core/query.py": "+ fallback"},
+        )
+    )
+
+    assert [memory.type for memory in memories] == [MemoryType.DECISION]
 
 
 def test_evidence_models() -> None:
@@ -168,6 +218,17 @@ def test_mock_llm_provider() -> None:
     assert extraction == {"memories": []}
     assert isinstance(answer, str)
     assert "mock mode" in answer
+
+
+def test_mock_provider_selection_keeps_cli_output_clean(monkeypatch, capsys) -> None:
+    """Intentional offline fallback should not print a startup warning on every command."""
+    for key in ("GROQ_API_KEY", "GEMINI_API_KEY", "OPENAI_API_KEY"):
+        monkeypatch.delenv(key, raising=False)
+
+    provider = get_llm_provider()
+
+    assert isinstance(provider, MockProvider)
+    assert capsys.readouterr().out == ""
 
 
 def test_synthesizer_trigger(tmp_path) -> None:

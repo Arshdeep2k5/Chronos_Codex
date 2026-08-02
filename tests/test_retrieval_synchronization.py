@@ -68,15 +68,21 @@ class _Client:
 def test_activity_memories_are_synchronized_to_semantic_retrieval(tmp_path, monkeypatch) -> None:
     """Autonomous memories are durable in SQLite and immediately retrievable via Chroma."""
     collection = _Collection()
+    settings_seen = []
     monkeypatch.setattr(
         "chronos.core.query.chromadb.PersistentClient",
-        lambda path: _Client(collection),
+        lambda path, settings: (settings_seen.append(settings), _Client(collection))[1],
     )
     provider = _MemoryProvider()
     query_engine = QueryEngine(
         str(tmp_path / "chronos.db"), str(tmp_path / "chroma"), provider
     )
     try:
+        assert settings_seen[0].anonymized_telemetry is False
+        assert (
+            settings_seen[0].chroma_product_telemetry_impl
+            == "chronos.core.telemetry.NoOpProductTelemetry"
+        )
         activity = EngineeringActivity(
             session_id="test-session",
             summary="Persist lifecycle management activity.",

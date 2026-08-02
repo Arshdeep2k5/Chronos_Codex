@@ -49,3 +49,19 @@ def test_windows_liveness_probe_handles_live_and_missing_pids() -> None:
 
     assert LifecycleManager.is_pid_alive(os.getpid())
     assert not LifecycleManager.is_pid_alive(2_147_483_647)
+
+
+def test_stop_handles_permission_error_without_traceback(tmp_path: Path, monkeypatch) -> None:
+    """A daemon owned by another permission context should not crash lifecycle commands."""
+    manager = LifecycleManager(tmp_path)
+    manager.state_dir.mkdir(parents=True)
+    manager.pid_path.write_text("12345", encoding="utf-8")
+    manager._write_state({"status": "running", "pid": 12345})
+    monkeypatch.setattr(manager, "is_pid_alive", lambda pid: True)
+
+    def deny_signal(pid: int, signal_number: int) -> None:
+        raise PermissionError
+
+    monkeypatch.setattr("chronos.core.lifecycle.os.kill", deny_signal)
+
+    assert manager.stop() is False

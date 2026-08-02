@@ -10,8 +10,9 @@ from uuid import uuid4
 from pydantic import BaseModel, Field, model_validator
 
 _GENERIC_CHANGE_PATTERN = re.compile(
-    r"^(?:modified|modifications?|updated|changes?|refactored|added|removed|"
-    r"new\s+test\s+cases?|update\s+of)\b|^files?\s+(?:were\s+)?(?:modified|updated|changed)\b",
+    r"^(?:modified|modifications?|updated|changes?|refactor(?:ed|ing)?|added|removed|"
+    r"new\s+test\s+cases?|update\s+of|multiple\s+file\s+modifications|"
+    r"filesystem\s+modifications)\b|^files?\b.*\b(?:modified|updated|changed)\b",
     re.IGNORECASE,
 )
 _RATIONALE_PATTERN = re.compile(
@@ -38,6 +39,32 @@ class MemoryType(str, Enum):
     CONSTRAINT = "constraint"
     FAILURE = "failure"
     PATTERN = "pattern"
+
+
+_MEMORY_TYPE_ALIASES = {
+    "architectural decision": MemoryType.DECISION,
+    "decision": MemoryType.DECISION,
+    "design decision": MemoryType.DECISION,
+    "implementation rationale": MemoryType.DECISION,
+    "rationale": MemoryType.DECISION,
+    "architectural constraint": MemoryType.CONSTRAINT,
+    "constraint": MemoryType.CONSTRAINT,
+    "bug": MemoryType.FAILURE,
+    "bugfix": MemoryType.FAILURE,
+    "failure": MemoryType.FAILURE,
+    "design pattern": MemoryType.PATTERN,
+    "pattern": MemoryType.PATTERN,
+}
+
+
+def normalize_memory_type(value: object) -> MemoryType | None:
+    """Map known provider labels to a canonical memory type without guessing."""
+    if isinstance(value, MemoryType):
+        return value
+    if not isinstance(value, str):
+        return None
+    normalized = " ".join(value.strip().lower().replace("_", " ").split())
+    return _MEMORY_TYPE_ALIASES.get(normalized)
 
 
 class ConfidenceState(str, Enum):

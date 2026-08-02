@@ -9,7 +9,7 @@ from pydantic import ValidationError
 
 from chronos.core.archaeology import RawCommitContext
 from chronos.core.llm.provider import LLMProvider
-from chronos.memory.models import EngineeringMemory, Evidence, MemoryType
+from chronos.memory.models import EngineeringMemory, Evidence, normalize_memory_type
 from chronos.utils.prompts import EXTRACTION_PROMPT
 
 logger = logging.getLogger(__name__)
@@ -51,8 +51,11 @@ class MemoryExtractor:
                 if not isinstance(item, dict):
                     raise ValueError("memory entry must be a JSON object")
 
+                memory_type = normalize_memory_type(item.get("type"))
+                if memory_type is None:
+                    raise ValueError("memory type is not supported")
                 memory = EngineeringMemory(
-                    type=MemoryType(item["type"]),
+                    type=memory_type,
                     statement=item["statement"],
                     confidence_score=item["confidence_score"],
                     evidence=Evidence(

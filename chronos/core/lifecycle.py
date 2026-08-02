@@ -77,7 +77,13 @@ class LifecycleManager:
         state = self._read_state()
         state["status"] = "stopping"
         self._write_state(state)
-        os.kill(pid, signal.SIGTERM)
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except ProcessLookupError:
+            self.mark_stopped()
+            return True
+        except (PermissionError, OSError):
+            return False
         deadline = time.monotonic() + timeout_seconds
         while time.monotonic() < deadline:
             if not self.is_pid_alive(pid):

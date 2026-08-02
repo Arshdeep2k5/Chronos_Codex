@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+import subprocess
 
 from chronos.core.context_engine import ContextEngine, ContextRequest
 from chronos.core.evidence.models import EngineeringActivity
@@ -115,3 +116,70 @@ def test_query_engine_uses_canonical_fallback_for_component_terms(tmp_path: Path
         assert retrieved == [memory]
     finally:
         store.close()
+
+
+def test_query_engine_includes_commit_metadata_and_diff_evidence(tmp_path: Path) -> None:
+    """Git-backed memories expose direct commit metadata and a bounded patch excerpt."""
+    project = tmp_path / "project"
+    project.mkdir()
+    subprocess.run(["git", "init"], cwd=project, check=True, capture_output=True)
+    subprocess.run(["git", "config", "user.name", "Chronos Test"], cwd=project, check=True)
+    subprocess.run(["git", "config", "user.email", "test@chronos.local"], cwd=project, check=True)
+    source = project / "module.py"
+    source.write_text("def preserve_context():\n    return True\n")
+    subprocess.run(["git", "add", "module.py"], cwd=project, check=True)
+    subprocess.run(["git", "commit", "-m", "feat: preserve context evidence"], cwd=project, check=True, capture_output=True)
+    commit_hash = subprocess.run(
+        ["git", "rev-parse", "HEAD"], cwd=project, check=True, capture_output=True, text=True
+    ).stdout.strip()
+
+    memory = EngineeringMemory(
+        type=MemoryType.DECISION,
+        statement="Context evidence includes bounded commit diffs.",
+        confidence_score=0.9,
+        evidence=Evidence(
+            commit_hash=commit_hash,
+            files_affected=["module.py"],
+            source_type="commit",
+        ),
+    )
+    engine = object.__new__(QueryEngine)
+    engine.workspace_path = project
+
+    evidence = engine._git_evidence([memory], ["module.py"])
+
+    assert evidence[0].commit_hash == commit_hash
+    assert evidence[0].message == "feat: preserve context evidence"
+    assert "preserve_context" in evidence[0].diff_excerpt
+
+
+def test_explain_filters_generic_file_history_before_rendering() -> None:
+    """File-history fallback must not reintroduce excluded change-log memories."""
+    durable = _memory()
+    generic = durable.model_copy(
+        update={"id": "generic", "statement": "Modified reasoning.py"}
+    )
+
+    class FakeQueryEngine:
+        def retrieve_relevant_memories(self, query: str):
+            return [
+                durable.model_copy(
+                    update={"id": "semantic", "statement": "Documentation was updated"}
+                )
+            ]
+
+        def explain_file(self, file_path: str):
+            return [generic, durable]
+
+        def retrieve_supporting_evidence(self, *args):
+            return SupportingEvidence()
+
+    result = ContextEngine(FakeQueryEngine()).generate_context(
+        ContextRequest(
+            operation="explain",
+            active_files=["chronos/core/reasoning.py"],
+            prompt="explain reasoning",
+        )
+    )
+
+    assert result.memories == [durable]

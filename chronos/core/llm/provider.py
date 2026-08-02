@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+import logging
 import os
+
+logger = logging.getLogger(__name__)
 
 
 class LLMProvider(ABC):
@@ -40,5 +43,5 @@ def get_llm_provider() -> LLMProvider:
 
     from .mock import MockProvider
 
-    print("Warning: No LLM API key found; Chronos is running in mock mode.")
+    logger.info("No LLM API key found; Chronos is running in mock mode.")
     return MockProvider()

@@ -14,8 +14,8 @@ from chronos.core.llm.provider import LLMProvider
 from chronos.memory.models import (
     EngineeringMemory,
     Evidence,
-    MemoryType,
     is_durable_engineering_statement,
+    normalize_memory_type,
 )
 from chronos.memory.schema import MemoryStore
 
@@ -81,8 +81,11 @@ class ReasoningEngine:
             try:
                 if not isinstance(raw_memory, dict):
                     raise ValueError("memory must be an object")
+                memory_type = normalize_memory_type(raw_memory.get("type"))
+                if memory_type is None:
+                    raise ValueError("memory type is not supported")
                 memory = EngineeringMemory(
-                    type=MemoryType(raw_memory["type"]),
+                    type=memory_type,
                     statement=raw_memory["statement"],
                     confidence_score=raw_memory["confidence_score"],
                     evidence=Evidence(

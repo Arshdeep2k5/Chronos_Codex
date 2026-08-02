@@ -12,6 +12,7 @@ from chronos.core.evidence.models import EngineeringActivity, EvidenceItem, Evid
 from chronos.core.llm.provider import LLMProvider
 from chronos.core.reasoning import ReasoningEngine
 from chronos.core.synthesizer import ActivitySynthesizer
+from chronos.memory.models import MemoryType
 from chronos.memory.schema import MemoryStore
 
 
@@ -102,6 +103,32 @@ def test_reasoning_rejects_filename_only_change_summaries(tmp_path: Path) -> Non
 
         assert derived == []
         assert store.get_active_memories() == []
+
+
+def test_reasoning_normalizes_memory_type_synonyms(tmp_path: Path) -> None:
+    """Autonomous promotion accepts recognized provider labels without crashing."""
+    class RationaleProvider(_MemoryResponseProvider):
+        def extract_memories(self, system_prompt: str, content: str) -> str:
+            return json.dumps(
+                {
+                    "memories": [
+                        {
+                            "type": "implementation rationale",
+                            "statement": "SQLite remains canonical during retrieval fallback.",
+                            "confidence_score": 0.9,
+                        }
+                    ]
+                }
+            )
+
+    activity = _activity()
+    with MemoryStore(str(tmp_path / "chronos.db")) as store:
+        store.save_activity(activity)
+        derived = ReasoningEngine(
+            store, RationaleProvider("unused")
+        ).derive_memories_from_activity(activity)
+
+    assert [memory.type for memory in derived] == [MemoryType.DECISION]
 
 
 def test_reasoning_consolidates_overlapping_active_memories(tmp_path: Path) -> None:

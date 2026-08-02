@@ -7,7 +7,7 @@ from pydantic import BaseModel, Field
 from chronos.core.context_builder import ContextBuilder
 from chronos.core.query import QueryEngine, SupportingEvidence
 from chronos.core.ranker import ContextRanker
-from chronos.memory.models import EngineeringMemory
+from chronos.memory.models import EngineeringMemory, is_durable_engineering_statement
 
 
 class ContextRequest(BaseModel):
@@ -42,8 +42,15 @@ class ContextEngine:
         """
         memories = self.query_engine.retrieve_relevant_memories(request.prompt or "")
         if request.operation == "explain":
+            file_memories = []
             for file_path in request.active_files:
-                memories.extend(self.query_engine.explain_file(file_path))
+                file_memories.extend(
+                    memory
+                    for memory in self.query_engine.explain_file(file_path)
+                    if is_durable_engineering_statement(memory.statement)
+                )
+            if file_memories:
+                memories = file_memories
             memories = list({memory.id: memory for memory in memories}.values())
         ranked = ContextRanker.score_and_sort(memories, request)
         selected = ContextBuilder.select(ranked, request)

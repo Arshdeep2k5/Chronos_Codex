@@ -9,6 +9,7 @@ import logging
 from threading import Event, Thread
 
 import chromadb
+from chromadb.config import Settings
 from git import Repo
 from git.exc import BadName, InvalidGitRepositoryError, NoSuchPathError
 from pydantic import BaseModel, Field
@@ -37,6 +38,11 @@ _IGNORED_SOURCE_DIRECTORIES = {
     "venv",
 }
 _CHROMA_QUERY_TIMEOUT_SECONDS = 5
+_MAX_ACTIVITY_EVIDENCE = 5
+_MAX_SOURCE_EVIDENCE = 2
+_MAX_GIT_EVIDENCE = 2
+_MAX_SOURCE_EXCERPT_CHARS = 700
+_MAX_GIT_DIFF_CHARS = 1_200
 logger = logging.getLogger(__name__)
 
 
@@ -76,7 +82,13 @@ class QueryEngine:
         """Initialize local relational and vector stores."""
         Path(chroma_path).expanduser().mkdir(parents=True, exist_ok=True)
         self.memory_store = MemoryStore(db_path)
-        self.chroma_client = chromadb.PersistentClient(path=chroma_path)
+        self.chroma_client = chromadb.PersistentClient(
+            path=chroma_path,
+            settings=Settings(
+                anonymized_telemetry=False,
+                chroma_product_telemetry_impl="chronos.core.telemetry.NoOpProductTelemetry",
+            ),
+        )
         self.collection = self.chroma_client.get_or_create_collection(
             name="chronos_memories"
         )
@@ -150,7 +162,11 @@ class QueryEngine:
     ) -> SupportingEvidence:
         """Retrieve bounded activity, code, relationship, and Git support for memories."""
         memory_ids = [memory.id for memory in memories]
-        activities = self.memory_store.get_activities_for_memory_ids(memory_ids)
+        activities = [
+            activity
+            for activity in self.memory_store.get_activities_for_memory_ids(memory_ids)
+            if is_durable_engineering_statement(activity.summary)
+        ]
         file_paths = self._unique_paths(
             [
                 *(path for memory in memories for path in memory.evidence.files_affected),
@@ -159,7 +175,10 @@ class QueryEngine:
             ]
         )
         for activity in self.memory_store.get_activities_by_files(file_paths):
-            if all(existing.id != activity.id for existing in activities):
+            if (
+                is_durable_engineering_statement(activity.summary)
+                and all(existing.id != activity.id for existing in activities)
+            ):
                 activities.append(activity)
         for activity in activities:
             file_paths = self._unique_paths([*file_paths, *activity.files_affected])
@@ -168,7 +187,7 @@ class QueryEngine:
         git_evidence = self._git_evidence(memories, file_paths)
         relationships = self._relationships(source_evidence)
         return SupportingEvidence(
-            activities=activities[:8],
+            activities=activities[:_MAX_ACTIVITY_EVIDENCE],
             source_evidence=source_evidence,
             git_evidence=git_evidence,
             relationships=relationships,
@@ -261,11 +280,11 @@ class QueryEngine:
     def _source_evidence(self, file_paths: list[str], query: str) -> list[SourceEvidence]:
         """Read small, relevant source excerpts without scanning entire file contents."""
         candidates = self._unique_paths(
-            [*file_paths, *self._query_matched_source_paths(query, file_paths)]
+            [*self._query_matched_source_paths(query), *file_paths]
         )
         evidence: list[SourceEvidence] = []
         for relative_path in candidates:
-            if len(evidence) >= 3:
+            if len(evidence) >= _MAX_SOURCE_EVIDENCE:
                 break
             source_path = (self.workspace_path / relative_path).resolve()
             if not self._is_safe_source_path(source_path):
@@ -284,7 +303,7 @@ class QueryEngine:
             )
         return evidence
 
-    def _query_matched_source_paths(self, query: str, known_paths: list[str]) -> list[str]:
+    def _query_matched_source_paths(self, query: str) -> list[str]:
         """Find a few source paths whose names match a component-oriented question."""
         query_terms = {
             term for term in re.findall(r"[a-z0-9]+", query.lower().replace("_", " "))
@@ -304,7 +323,7 @@ class QueryEngine:
             if score:
                 matches.append((score, relative))
         matches.sort(key=lambda item: (-item[0], item[1]))
-        return [path for _, path in matches[:3] if path not in known_paths]
+        return [path for _, path in matches[:3]]
 
     def _is_safe_source_path(self, path: Path) -> bool:
         """Restrict code evidence to text source inside the detected workspace."""
@@ -346,8 +365,12 @@ class QueryEngine:
         lowered = text.lower().replace("_", " ")
         positions = [lowered.find(term) for term in terms if len(term) >= 3 and lowered.find(term) >= 0]
         start = max(min(positions) - 500, 0) if positions else 0
-        excerpt = text[start : start + 1_200]
-        return excerpt + ("\n[Source excerpt truncated.]" if start + 1_200 < len(text) else "")
+        excerpt = text[start : start + _MAX_SOURCE_EXCERPT_CHARS]
+        return excerpt + (
+            "\n[Source excerpt truncated.]"
+            if start + _MAX_SOURCE_EXCERPT_CHARS < len(text)
+            else ""
+        )
 
     def _git_evidence(
         self, memories: list[EngineeringMemory], file_paths: list[str]
@@ -367,16 +390,19 @@ class QueryEngine:
             if commit.hexsha not in seen:
                 commits.append(commit)
                 seen.add(commit.hexsha)
-        if len(commits) < 3 and file_paths:
+        if len(commits) < _MAX_GIT_EVIDENCE and file_paths:
             wanted = set(file_paths)
             for commit in repository.iter_commits(max_count=30):
                 touched = set(commit.stats.files)
                 if commit.hexsha not in seen and wanted.intersection(touched):
                     commits.append(commit)
                     seen.add(commit.hexsha)
-                if len(commits) >= 3:
+                if len(commits) >= _MAX_GIT_EVIDENCE:
                     break
-        return [self._git_evidence_from_commit(repository, commit) for commit in commits[:3]]
+        return [
+            self._git_evidence_from_commit(repository, commit)
+            for commit in commits[:_MAX_GIT_EVIDENCE]
+        ]
 
     @staticmethod
     def _git_evidence_from_commit(repository: Repo, commit: object) -> GitEvidence:
@@ -388,8 +414,8 @@ class QueryEngine:
             )
         except Exception:
             diff = ""
-        if len(diff) > 2_400:
-            diff = diff[:2_400] + "\n[Git diff excerpt truncated.]"
+        if len(diff) > _MAX_GIT_DIFF_CHARS:
+            diff = diff[:_MAX_GIT_DIFF_CHARS] + "\n[Git diff excerpt truncated.]"
         return GitEvidence(
             commit_hash=commit.hexsha,
             message=commit.message.strip(),
