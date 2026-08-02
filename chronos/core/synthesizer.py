@@ -35,7 +35,12 @@ _RUNTIME_PATH_PARTS = {
 }
 _SYNTHESIS_PROMPT = """You synthesize raw developer-work evidence into one
 engineering activity. Return exactly JSON: {"summary": "...", "intent_reasoning": "..."}.
-Both fields must be concise, factual, and based only on supplied evidence."""
+Both fields must be concise, factual, and based only on supplied evidence.
+Describe the engineering intent and rationale, not a list of files or events.
+Use code context, changed symbols, and diffs when present to explain why the
+work was necessary. Do not summarize activity as "modified X.py" or "updated
+files" unless the evidence contains no stronger engineering fact."""
+_MAX_GIT_DIFF_CHARS = 12_000
 
 
 class ActivitySynthesizer:
@@ -126,7 +131,9 @@ class ActivitySynthesizer:
                     if isinstance(item.payload.get("path"), str)
                 }
             )
-            manifest = self._build_manifest(items, provenance, files_affected)
+            manifest = self._build_manifest(
+                items, provenance, files_affected, meaningful_paths
+            )
 
             try:
                 response = self.llm_provider.extract_memories(
@@ -283,9 +290,12 @@ class ActivitySynthesizer:
             return False
         return True
 
-    @staticmethod
     def _build_manifest(
-        items: list[EvidenceItem], provenance: str, files_affected: list[str]
+        self,
+        items: list[EvidenceItem],
+        provenance: str,
+        files_affected: list[str],
+        meaningful_paths: list[str],
     ) -> dict[str, object]:
         """Compile a bounded Evidence Manifest suitable for an LLM request."""
         MAX_PAYLOAD_CHARS = 25000
@@ -318,7 +328,30 @@ class ActivitySynthesizer:
             "provenance": provenance,
             "files_affected": files_affected,
             "evidence": normalized_payloads,
+            "git_diff": self._filtered_git_diff(meaningful_paths),
         }
+
+    def _filtered_git_diff(self, meaningful_paths: list[str]) -> str:
+        """Return a bounded diff for already-approved source paths only."""
+        if not meaningful_paths:
+            return ""
+        try:
+            result = subprocess.run(
+                ["git", "diff", "--no-ext-diff", "--unified=3", "--", *meaningful_paths],
+                cwd=self.workspace_path,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+        except OSError:
+            return ""
+        diff = result.stdout
+        if len(diff) <= _MAX_GIT_DIFF_CHARS:
+            return diff
+        return (
+            diff[:_MAX_GIT_DIFF_CHARS]
+            + "\n[Further Git diff content truncated for LLM context.]"
+        )
 
     @staticmethod
     def _session_id(items: list[EvidenceItem]) -> str:

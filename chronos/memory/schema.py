@@ -149,6 +149,13 @@ class MemoryStore:
         ).fetchall()
         return [self._memory_from_row(row) for row in rows]
 
+    def get_active_memories(self) -> list[EngineeringMemory]:
+        """Return canonical memories trusted enough for duplicate comparison."""
+        rows = self._connection.execute(
+            "SELECT * FROM memories WHERE status = ? ORDER BY rowid ASC", ("ACTIVE",)
+        ).fetchall()
+        return [self._memory_from_row(row) for row in rows]
+
     def save_activity(self, activity: "EngineeringActivity") -> None:
         """Persist an immutable synthesized activity without overwriting prior data."""
         with self._connection:

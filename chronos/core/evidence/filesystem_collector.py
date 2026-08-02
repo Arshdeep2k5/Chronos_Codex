@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+import re
 
 from watchdog.events import FileSystemEvent, FileSystemEventHandler
 from watchdog.observers import Observer
@@ -28,6 +29,21 @@ class FileSystemCollector(EvidenceCollector):
         "node_modules",
         "venv",
     }
+    _CONTEXT_EXTENSIONS = {
+        ".c",
+        ".cpp",
+        ".go",
+        ".java",
+        ".js",
+        ".md",
+        ".py",
+        ".rb",
+        ".rs",
+        ".ts",
+        ".tsx",
+    }
+    _MAX_CONTEXT_CHARS = 3_000
+    _MAX_SYMBOLS = 20
 
     def __init__(self, workspace_path: str, buffer: EvidenceBuffer) -> None:
         self.workspace_path = Path(workspace_path).resolve()
@@ -75,6 +91,11 @@ class FileSystemCollector(EvidenceCollector):
         if path.exists():
             stat = path.stat()
             payload.update({"size_bytes": stat.st_size, "modified_at": stat.st_mtime})
+            preview, symbols = self._text_context(path)
+            if preview:
+                payload["content_preview"] = preview
+            if symbols:
+                payload["symbols"] = symbols
 
         self.buffer.add_item(
             EvidenceItem(
@@ -101,6 +122,24 @@ class FileSystemCollector(EvidenceCollector):
                 return b"\x00" in file.read(8192)
         except OSError:
             return True
+
+    @classmethod
+    def _text_context(cls, path: Path) -> tuple[str, list[str]]:
+        """Return bounded source context and declared symbols for relevant text files."""
+        if path.suffix.lower() not in cls._CONTEXT_EXTENSIONS:
+            return "", []
+        try:
+            with path.open("r", encoding="utf-8", errors="replace") as file:
+                preview = file.read(cls._MAX_CONTEXT_CHARS)
+        except OSError:
+            return "", []
+
+        symbols = re.findall(
+            r"^\s*(?:async\s+def|def|class|function|interface|type)\s+([A-Za-z_]\w*)",
+            preview,
+            flags=re.MULTILINE,
+        )
+        return preview, symbols[: cls._MAX_SYMBOLS]
 
 
 class _WorkspaceEventHandler(FileSystemEventHandler):
