@@ -5,6 +5,8 @@ from __future__ import annotations
 from collections import Counter
 from pathlib import Path
 from threading import Event, Thread
+import signal
+import subprocess
 import time
 import sys
 
@@ -16,16 +18,20 @@ from rich.panel import Panel
 from rich.table import Table
 
 from chronos.core.archaeology import ArchaeologyEngine
+from chronos.core.context_engine import ContextEngine, ContextRequest
 from chronos.core.evidence.base import EvidenceBuffer
 from chronos.core.evidence.filesystem_collector import FileSystemCollector
 from chronos.core.extractor import MemoryExtractor
 from chronos.core.llm.provider import LLMProvider, get_llm_provider
+from chronos.core.lifecycle import LifecycleManager
 from chronos.core.orchestrator import ContextOrchestrator
 from chronos.core.query import QueryEngine
 from chronos.core.reasoning import ReasoningEngine
 from chronos.core.synthesizer import ActivitySynthesizer
 from chronos.memory.models import EngineeringMemory, MemoryType
 from chronos.memory.schema import MemoryStore
+from chronos.utils.prompts import ANSWER_PROMPT
+from chronos.utils.renderer import ContextRenderer
 
 app = typer.Typer(help="Turn Git history into searchable engineering knowledge.")
 console = Console()
@@ -114,9 +120,17 @@ def index(repo_path: str = ".") -> None:
 @app.command()
 def explain(file_path: str) -> None:
     """Explain the recorded engineering history for a file."""
-    query_engine = _build_query_engine(get_llm_provider())
+    llm_provider = get_llm_provider()
+    query_engine = _build_query_engine(llm_provider)
     try:
-        memories = query_engine.explain_file(file_path)
+        context = ContextEngine(query_engine).generate_context(
+            ContextRequest(
+                operation="explain",
+                active_files=[file_path],
+                prompt=f"Explain engineering history for {file_path}",
+            )
+        )
+        memories = context.memories or query_engine.explain_file(file_path)
     finally:
         query_engine.close()
 
@@ -142,7 +156,12 @@ def ask(question: str) -> None:
     query_engine = _build_query_engine(llm_provider)
     try:
         with console.status("[bold cyan]Searching engineering history..."):
-            answer = query_engine.ask_question(question)
+            context = ContextEngine(query_engine).generate_context(
+                ContextRequest(operation="edit", prompt=question)
+            )
+            answer = llm_provider.answer_question(
+                ANSWER_PROMPT, ContextRenderer.render_to_markdown(context), question
+            )
     finally:
         query_engine.close()
     console.print(Panel(answer, title="Chronos Answer", border_style="green"))
@@ -153,12 +172,16 @@ def codex(prompt: str) -> None:
     """Generate a response enriched with relevant engineering history."""
     llm_provider = get_llm_provider()
     query_engine = _build_query_engine(llm_provider)
-    orchestrator = ContextOrchestrator(query_engine, llm_provider)
     try:
         with console.status(
             "[bold cyan]Retrieving historical constraints & orchestrating Codex..."
         ):
-            response = orchestrator.answer(prompt)
+            context = ContextEngine(query_engine).generate_context(
+                ContextRequest(operation="edit", prompt=prompt)
+            )
+            response = llm_provider.answer_question(
+                ANSWER_PROMPT, ContextRenderer.render_to_markdown(context), prompt
+            )
     finally:
         query_engine.close()
     console.print(
@@ -172,7 +195,11 @@ def codex(prompt: str) -> None:
 
 @app.command()
 # Initiates the background evidence-collection daemon.
-def run(path: str = ".") -> None:
+def run(
+    path: str = ".",
+    background: bool = typer.Option(False, "--background", "-b"),
+    worker: bool = typer.Option(False, "--_worker", hidden=True),
+) -> None:
     """Run the local Chronos evidence-collection daemon until interrupted."""
     try:
         project_path = _detect_project(path)
@@ -183,6 +210,29 @@ def run(path: str = ".") -> None:
     memory_database = project_path / ".chronos" / "chronos.db"
     memory_loaded = memory_database.exists()
     db_path, _ = _storage_paths(project_path)
+    lifecycle = LifecycleManager(project_path)
+    try:
+        lifecycle.prepare_start()
+    except RuntimeError as exc:
+        console.print(f"[bold yellow]{exc}[/bold yellow]")
+        raise typer.Exit(code=1) from exc
+
+    if background and not worker:
+        logs_dir = project_path / ".chronos" / "logs"
+        logs_dir.mkdir(parents=True, exist_ok=True)
+        with (logs_dir / "chronos.log").open("a", encoding="utf-8") as log_file:
+            process = subprocess.Popen(
+                [sys.executable, "-m", "chronos.cli", "run", "--_worker"],
+                cwd=project_path,
+                stdout=log_file,
+                stderr=subprocess.STDOUT,
+                creationflags=getattr(subprocess, "DETACHED_PROCESS", 0),
+            )
+        console.print(
+            f"[bold green]Chronos started[/bold green]\n\nPID: {process.pid}\n"
+            f"Project: {project_path.name}\n\nUse: chronos status"
+        )
+        return
     llm_provider = get_llm_provider()
     buffer = EvidenceBuffer()
     collector = FileSystemCollector(str(project_path), buffer)
@@ -215,7 +265,13 @@ def run(path: str = ".") -> None:
     synthesis_thread = Thread(target=synthesis_loop, daemon=True)
     collector.start()
     synthesis_thread.start()
+    lifecycle.mark_running()
     console.print(_startup_message(project_path, memory_loaded))
+
+    def request_stop(_signum: int, _frame: object) -> None:
+        stop_event.set()
+
+    previous_sigterm = signal.signal(signal.SIGTERM, request_stop)
     try:
         with console.status(
             "[bold green]Chronos daemon running. Collecting evidence silently...[/bold green]"
@@ -228,6 +284,8 @@ def run(path: str = ".") -> None:
         stop_event.set()
         synthesis_thread.join()
         collector.stop()
+        lifecycle.mark_stopped()
+        signal.signal(signal.SIGTERM, previous_sigterm)
 
 
 def _reserved_command(command_name: str) -> None:
@@ -245,14 +303,38 @@ def init() -> None:
 
 @app.command()
 def status() -> None:
-    """Reserve daemon status inspection for a future release."""
-    _reserved_command("status")
+    """Show lifecycle state for the current Git project."""
+    try:
+        project_path = _detect_project()
+    except ValueError as exc:
+        console.print(f"[bold red]{exc}[/bold red]")
+        raise typer.Exit(code=1) from exc
+    state = LifecycleManager(project_path).status(clean_stale=True)
+    console.print(
+        Panel(
+            f"Project: {project_path.name}\n\n"
+            f"State: {'[green]Running[/green]' if state['running'] else '[yellow]Stopped[/yellow]'}\n"
+            f"PID: {state.get('pid') or '—'}\n"
+            f"Started: {state.get('started_at') or '—'}\n"
+            f"Last activity: {state.get('last_activity') or '—'}",
+            title="Chronos Status",
+        )
+    )
 
 
 @app.command()
 def stop() -> None:
-    """Reserve daemon shutdown control for a future release."""
-    _reserved_command("stop")
+    """Gracefully stop the Chronos daemon for the current Git project."""
+    try:
+        project_path = _detect_project()
+    except ValueError as exc:
+        console.print(f"[bold red]{exc}[/bold red]")
+        raise typer.Exit(code=1) from exc
+    console.print("Stopping Chronos...")
+    if LifecycleManager(project_path).stop():
+        console.print("[bold green]Process stopped; state cleaned.[/bold green]")
+    else:
+        console.print("[yellow]Chronos is not running.[/yellow]")
 
 
 @app.command()
