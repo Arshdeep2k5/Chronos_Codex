@@ -32,16 +32,19 @@ Chronos remembers why.
 - [The Problem](#the-problem)
 - [What Chronos Does](#what-chronos-does)
 - [How It's Different](#how-its-different)
+- [Why Existing AI Tools Forget](#why-existing-ai-tools-forget)
 - [Engineering Memory Model](#engineering-memory-model)
 - [Architecture](#architecture)
 - [Retrieval Pipeline](#retrieval-pipeline)
 - [Installation](#installation)
 - [Quick Start](#quick-start)
+- [Continuous Mode vs Batch Indexing](#continuous-mode-vs-batch-indexing)
 - [CLI Reference](#cli-reference)
 - [Example Sessions](#example-sessions)
 - [LLM Provider Support](#llm-provider-support)
 - [Repository Layout](#repository-layout)
 - [Why This Helps AI Agents](#why-this-helps-ai-agents)
+- [Current Limitations](#current-limitations)
 - [Technical Notes](#technical-notes)
 
 ---
@@ -69,7 +72,8 @@ The goal is straightforward: an AI agent that understands *why* code was written
 - Surfaces previous failures so agents do not repeat them
 - Explains why code evolved, not just what it does today
 - Backs every answer with source snippets, Git evidence, and component relationships
-- Runs entirely locally — SQLite + ChromaDB, no external services required
+- Continuous background mode (`chronos run`) capturing live development activity
+- Runs entirely locally — SQLite + ChromaDB, no external database servers required
 - Supports Groq, Gemini, OpenAI, and a built-in mock provider
 - Produces structured Markdown context ready for injection into any LLM prompt
 
@@ -187,15 +191,21 @@ Embedding raw commit messages is closer, but still too noisy. Most commits are c
 
 Chronos does not answer questions from training data. Every answer is grounded in evidence from your specific repository. If the commit history does not support a claim, Chronos says so rather than generating a plausible-sounding invention.
 
-### Summary comparison
+---
 
-| Traditional AI coding assistants | Chronos |
-|---|---|
-| Operates on the current code snapshot | Operates on historical engineering context |
-| Understands what code exists | Understands why code was written that way |
-| Retrieves files and code chunks | Retrieves decisions, constraints, and failures |
-| May propose changes that repeat past failures | Surfaces previous failures before answering |
-| Context window filled with source code | Context window filled with structured engineering knowledge |
+## Why Existing AI Tools Forget
+
+Existing AI tools focus exclusively on current code snapshot analysis. Chronos introduces a dedicated engineering memory pipeline designed to retain context across development cycles:
+
+| Capability | Standard AI Code Assistants | RAG / Embeddings over Code | Chronos |
+|---|---|---|---|
+| Reads current source files | Yes | Yes | Yes |
+| Reads historical Git commits & diffs | No | No | Yes |
+| Explains current implementation | Yes | Yes | Yes |
+| Explains architectural design decisions | No | No | Yes |
+| Surfaces past constraints & invariants | No | No | Yes |
+| Learns from rejected/failed approaches | No | No | Yes |
+| Precomputes structured knowledge | No | No | Yes |
 
 ---
 
@@ -293,15 +303,19 @@ flowchart TD
     K -->|question| G
 ```
 
-### Key design decisions encoded in the system
+### End-to-End Retrieval Flow
 
-**Hybrid storage** — SQLite is the canonical record store: it holds all relational data (memory to file evidence, activity to memory links, confidence states). ChromaDB stores only the semantic index needed for similarity retrieval. This separation means Chronos works correctly even when the embedding backend is unavailable, falling back to lexical search over the SQLite store.
+Chronos processes developer requests through a clean 6-stage pipeline:
 
-**LLM at index time, not query time** — The expensive semantic interpretation happens once, when you run `chronos index`. The LLM reads every commit and its diff and decides what is worth remembering. Subsequent queries retrieve pre-extracted structured facts — not raw text that must be interpreted on the fly.
+`Git History / File Events` → `Memory Extraction` → `Hybrid Storage (SQLite + ChromaDB)` → `Relevance Ranking` → `Markdown Context Assembly` → `LLM Answer`
 
-**Confidence-gated retrieval** — Memories below a confidence threshold of 0.5 are never returned to an LLM. This prevents poorly-worded commit messages from polluting AI context with unreliable inferences.
+### Key Design Decisions
 
-**Provider-agnostic LLM layer** — The `LLMProvider` abstract interface separates extraction and answering logic from any specific model. Groq, Gemini, and OpenAI implementations are selected from environment variables at startup. A mock provider enables offline testing without any API key.
+- **Why SQLite?** SQLite provides zero-dependency local persistence, atomic transactional guarantees, and instant relational graph queries linking memories to file evidence without external database server setup.
+- **Why immutable engineering memories?** Preserves a complete historical audit trail. Confidence scoring (`ACTIVE`, `UNVERIFIED`, `IGNORED`) filters low-signal facts out of retrieval without destroying record provenance.
+- **Why precompute memories during indexing?** Heavy LLM extraction happens once during indexing. Runtime developer queries retrieve pre-processed structured facts with minimal latency.
+- **Why bounded context budgets?** Enforces strict length limits on raw diffs (~1,200 chars) and source excerpts (~700 chars) to prevent prompt window bloat and keep context dense and high-signal.
+- **Why provider-agnostic LLM layer?** The abstract `LLMProvider` interface decouples storage and retrieval logic from model vendors, allowing seamless switching between Groq, Gemini, OpenAI, or local mocks.
 
 ---
 
@@ -399,7 +413,35 @@ chronos ask "Why is SQLite used instead of a full database server?"
 chronos explain payments.py
 ```
 
-That is it. No configuration files, no database servers, no cloud accounts.
+---
+
+## Continuous Mode vs Batch Indexing
+
+Chronos supports two modes of knowledge capture:
+
+| Metric | Batch Indexing (`chronos index`) | Continuous Mode (`chronos run`) |
+|---|---|---|
+| **Primary Goal** | Mine existing Git commit history | Capture live development session intent |
+| **When to Use** | First setup on a repository or after pulling commits | Active coding sessions as files are modified |
+| **Execution** | One-time synchronous CLI command | Background process daemon (`--background` / `-b`) |
+| **Input Source** | Historic Git commits and unified diffs | File modification events (via `watchdog`) |
+| **Trigger Unit** | Scans up to 50 latest commits | Batches edits (≥ 3 files) or explicit commit boundaries |
+| **Automations** | Catalog generation & vector indexing | Runs tests (`pytest`), creates autonomous commits & derives memories |
+
+### Using Continuous Mode (`chronos run`)
+
+Start the Chronos background daemon to watch your workspace in real time:
+
+```bash
+# Run in background daemon mode
+chronos run --background
+
+# Check daemon status and PID
+chronos status
+
+# Gracefully stop the daemon
+chronos stop
+```
 
 ---
 
@@ -420,7 +462,7 @@ chronos [COMMAND] [ARGS]
 
 ### `chronos index`
 
-Walks the repository\'s commit log (up to 50 commits by default), extracts every commit message and file diff, and sends each to the configured LLM provider for memory extraction. Valid memories are persisted to SQLite and indexed into ChromaDB.
+Walks the repository's commit log (indexing the **latest 50 commits** by default, newest first). This limit is a deliberate MVP optimization to ensure fast local performance and prevent context window exhaustion. It extracts commit messages and file diffs, sending each to the configured LLM provider for memory extraction.
 
 ```
 $ chronos index .
@@ -438,6 +480,8 @@ Mining Git history and extracting memories...
 │ Pattern          │         9 │
 └──────────────────┴──────────┘
 ```
+
+> **Note on Indexing Limits:** The default limit of 50 commits is currently set within `ArchaeologyEngine.mine_commits(max_commits=50)` to balance local execution speed with context density. To index deeper histories, increase `max_commits` in code or run `chronos run` during ongoing work.
 
 ### `chronos ask`
 
@@ -632,10 +676,22 @@ Chronos does not replace the agent. It equips it.
 
 ---
 
+## Current Limitations
+
+Chronos is designed as a focused engineering memory middleware. Current architectural boundaries include:
+
+- **Historical Index Depth**: Batch indexing (`chronos index`) defaults to the 50 most recent Git commits.
+- **Repository-Local Scope**: Knowledge stores (`.chronos/`) operate per Git repository; multi-repository memory graphs are not yet linked.
+- **Git Working Tree Requirement**: Chronos must run inside a valid non-bare Git repository.
+- **Deduplication Heuristics**: Memory deduplication relies on a token-overlap ratio (≥ 80%) rather than full semantic graph unification.
+- **Context Budget Caps**: Query context limits supporting code snippets to 2 files (~700 chars each) and Git evidence to 2 commits (~1,200 chars diff each).
+
+---
+
 ## Technical Notes
 
 - **Storage location:** `.chronos/chronos.db` (SQLite) and `.chronos/chroma_store/` (ChromaDB vector index) are created at the project root on first use.
-- **Chroma telemetry:** Chronos overrides ChromaDB\'s default telemetry with a no-op implementation. No usage data leaves your machine.
+- **Chroma telemetry:** Chronos overrides ChromaDB's default telemetry with a no-op implementation. No usage data leaves your machine.
 - **Context budget:** Source evidence is bounded to 700 characters per file (2 files maximum). Git diff evidence is bounded to 1,200 characters per commit (2 commits maximum). These limits protect LLM context budgets.
 - **Duplicate suppression:** The `ReasoningEngine` detects existing active memories with 80% or greater token overlap and strengthens the existing record rather than creating a duplicate.
 - **Lexical fallback:** If ChromaDB is unavailable or times out (5-second threshold), `QueryEngine` falls back to scored lexical matching over the SQLite store. No query silently returns empty results.
