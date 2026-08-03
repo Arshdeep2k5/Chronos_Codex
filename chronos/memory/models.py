@@ -16,7 +16,7 @@ _GENERIC_CHANGE_PATTERN = re.compile(
     re.IGNORECASE,
 )
 _RATIONALE_PATTERN = re.compile(
-    r"\b(?:because|to\s+(?:ensure|avoid|prevent|enforce|support|keep|make)|"
+    r"\b(?:because|must|to\s+(?:ensure|avoid|prevent|enforce|support|keep|make)|"
     r"requires?|ensures?|prevents?|enforces?|constraint|invariant|idempoten|"
     r"synchroni[sz]|after\s+sqlite)\b",
     re.IGNORECASE,
