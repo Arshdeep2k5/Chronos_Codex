@@ -95,12 +95,13 @@ def index(repo_path: str = typer.Argument(".")) -> None:
     """Mine a repository's commits and index their engineering memories."""
     try:
         archaeology = ArchaeologyEngine(repo_path)
+        project_path = _detect_project(repo_path)
     except ValueError as exc:
         console.print(f"[red]{exc}[/red]")
         raise typer.Exit(code=1) from exc
 
     llm_provider = get_llm_provider()
-    query_engine = _build_query_engine(llm_provider)
+    query_engine = _build_query_engine(llm_provider, project_path)
     extractor = MemoryExtractor(query_engine.llm_provider)
     all_memories: list[EngineeringMemory] = []
     try:

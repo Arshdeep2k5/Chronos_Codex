@@ -2,15 +2,130 @@
 
 from __future__ import annotations
 
+import json
+import re
+
 from .provider import LLMProvider
+
+# ---------------------------------------------------------------------------
+# Keyword heuristics used by the local extractor
+# ---------------------------------------------------------------------------
+_FAILURE_RE = re.compile(
+    r"\b(fail(?:ure|ed|ing)?|bug|error|crash|broke|broken|incident|issue|regression"
+    r"|data\s+loss|corrupt|unreliable|reliability\s+issue)\b",
+    re.IGNORECASE,
+)
+_DECISION_RE = re.compile(
+    r"\b(decision|decided|chose|choose|switched?|migrat(?:ed|ing|ion)|tradeoff|trade-off"
+    r"|adopted?|prefer(?:red)?|instead\s+of|because|rationale|approach)\b",
+    re.IGNORECASE,
+)
+_CONSTRAINT_RE = re.compile(
+    r"\b(must|shall|should|require[sd]?|constraint|invariant|guarantee|always|never"
+    r"|forbidden|mandatory|contract|enforce[sd]?|persist(?:ent|ence)?)\b",
+    re.IGNORECASE,
+)
+_PATTERN_RE = re.compile(
+    r"\b(pattern|convention|standard|template|reuse|abstraction|interface|protocol"
+    r"|strategy|factory|singleton|observer|adapter|facade)\b",
+    re.IGNORECASE,
+)
+
+# Lines that are clearly noise (whitespace-only, diff headers, file paths, etc.)
+_NOISE_RE = re.compile(
+    r"^(\s*[-+]{3}\s|@@|index\s|diff\s|Binary|commit\s|Author:|Date:|$)|^\s*$",
+    re.IGNORECASE,
+)
+
+# A sentence/phrase must be long enough to carry meaning
+_MIN_LEN = 20
+
+
+def _classify(text: str) -> str | None:
+    """Return the best memory type for *text*, or None if it has no signal."""
+    if _FAILURE_RE.search(text):
+        return "failure"
+    if _DECISION_RE.search(text):
+        return "decision"
+    if _CONSTRAINT_RE.search(text):
+        return "constraint"
+    if _PATTERN_RE.search(text):
+        return "pattern"
+    return None
+
+
+def _sentences(text: str) -> list[str]:
+    """Split *text* on sentence boundaries and return non-trivial fragments."""
+    parts = re.split(r"(?<=[.!?])\s+|\n+", text)
+    return [p.strip() for p in parts if len(p.strip()) >= _MIN_LEN]
+
+
+def _extract_from_content(content: str) -> list[dict]:
+    """
+    Heuristically parse a formatted commit block (as produced by
+    MemoryExtractor._format_commit) and return memory dicts grounded
+    entirely in the literal text — no fabrication.
+    """
+    candidates: list[tuple[str, str]] = []  # (statement, type)
+
+    # ---- pass 1: commit message lines ----------------------------------------
+    in_diff = False
+    for line in content.splitlines():
+        if line.startswith("File diffs:") or line.startswith("--- "):
+            in_diff = True
+        if in_diff:
+            break
+        for sentence in _sentences(line):
+            memory_type = _classify(sentence)
+            if memory_type:
+                candidates.append((sentence, memory_type))
+
+    # ---- pass 2: added lines in diffs (strip leading "+") --------------------
+    for line in content.splitlines():
+        if not line.startswith("+"):
+            continue
+        stripped = line[1:].strip()
+        if _NOISE_RE.match(stripped) or len(stripped) < _MIN_LEN:
+            continue
+        for sentence in _sentences(stripped):
+            memory_type = _classify(sentence)
+            if memory_type:
+                candidates.append((sentence, memory_type))
+
+    # Deduplicate by statement (case-insensitive), prefer earlier entries
+    seen: set[str] = set()
+    memories: list[dict] = []
+    for statement, memory_type in candidates:
+        key = statement.lower()
+        if key not in seen:
+            seen.add(key)
+            # Confidence is moderate: we extracted from literal text but
+            # did not apply semantic reasoning.
+            memories.append(
+                {
+                    "type": memory_type,
+                    "statement": statement,
+                    "confidence_score": 0.6,
+                }
+            )
+
+    return memories
 
 
 class MockProvider(LLMProvider):
-    """Provide deterministic, network-free responses for local demos and tests."""
+    """Offline provider: heuristic extraction, no fabrication, no network."""
 
     def extract_memories(self, system_prompt: str, content: str) -> str:
-        """Return an empty extraction result without fabricating engineering facts."""
-        return '{"memories": []}'
+        """
+        Extract engineering memories from *content* using keyword heuristics.
+
+        Statements are drawn verbatim from the commit message and diff additions;
+        nothing is invented.  A real LLM provider will produce higher-quality,
+        more nuanced extractions.  Set GROQ_API_KEY, GEMINI_API_KEY, or
+        OPENAI_API_KEY to enable semantic extraction.
+        """
+        memories = _extract_from_content(content)
+        return json.dumps({"memories": memories})
 
     def answer_question(self, system_prompt: str, context: str, question: str) -> str:
         """Explain that semantic answers need a configured hosted provider."""

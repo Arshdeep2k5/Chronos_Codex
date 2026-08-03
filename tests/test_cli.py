@@ -29,7 +29,7 @@ def test_index_accepts_optional_repository_path(monkeypatch) -> None:
             return None
 
     monkeypatch.setattr("chronos.cli.ArchaeologyEngine", FakeArchaeology)
-    monkeypatch.setattr("chronos.cli._build_query_engine", lambda provider: FakeQueryEngine())
+    monkeypatch.setattr("chronos.cli._build_query_engine", lambda provider, project_path=None: FakeQueryEngine())
 
     result = CliRunner().invoke(app, ["index", "."])
 
