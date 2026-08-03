@@ -46,7 +46,11 @@ def _storage_paths(project_path: Path | None = None) -> tuple[str, str]:
 def _build_query_engine(
     llm_provider: LLMProvider, project_path: Path | None = None
 ) -> QueryEngine:
-    """Create a query engine backed by storage in the current directory."""
+    if project_path is None:
+        try:
+            project_path = _detect_project()
+        except typer.BadParameter:
+            pass
     db_path, chroma_path = _storage_paths(project_path)
     return QueryEngine(db_path, chroma_path, llm_provider)
 
