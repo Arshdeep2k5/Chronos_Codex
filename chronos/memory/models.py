@@ -12,7 +12,8 @@ from pydantic import BaseModel, Field, model_validator
 _GENERIC_CHANGE_PATTERN = re.compile(
     r"^(?:modified|modifications?|updated|changes?|refactor(?:ed|ing)?|added|removed|"
     r"new\s+test\s+cases?|update\s+of|multiple\s+file\s+modifications|"
-    r"filesystem\s+modifications)\b|^files?\b.*\b(?:modified|updated|changed)\b",
+    r"filesystem\s+modifications)\b|^files?\b.*\b(?:modified|updated|changed)\b"
+    r"|^updated\b.*\b(?:to\s+reflect|information|and\s+documentation)\b",
     re.IGNORECASE,
 )
 _RATIONALE_PATTERN = re.compile(

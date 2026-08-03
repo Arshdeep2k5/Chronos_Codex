@@ -157,3 +157,32 @@ def test_reasoning_consolidates_overlapping_active_memories(tmp_path: Path) -> N
     assert len(active) == 1
     assert first[0].id == second[0].id == active[0].id
     assert {row[0] for row in links} == {active[0].id}
+
+
+def test_save_activity_is_idempotent(tmp_path: Path) -> None:
+    """Re-persisting the same activity ID must not raise IntegrityError."""
+    activity = _activity("Idempotency regression check.")
+    with MemoryStore(str(tmp_path / "chronos.db")) as store:
+        store.save_activity(activity)
+        store.save_activity(activity)  # must not raise
+        rows = store._connection.execute(
+            "SELECT COUNT(*) FROM activities WHERE id = ?", (activity.id,)
+        ).fetchone()
+        assert rows[0] == 1  # exactly one row, not two
+
+
+def test_generic_update_phrases_are_not_durable() -> None:
+    """Commit-message boilerplate about package/doc updates must be filtered."""
+    from chronos.memory.models import is_durable_engineering_statement
+
+    assert not is_durable_engineering_statement(
+        "Updated package information and documentation"
+    )
+    assert not is_durable_engineering_statement(
+        "Updated README.md to reflect changes in the chronos module"
+    )
+    # Meaningful update statement that carries rationale should still pass
+    assert is_durable_engineering_statement(
+        "Updated the storage layer to ensure durability guarantees are enforced"
+    )
+

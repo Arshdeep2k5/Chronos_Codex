@@ -212,10 +212,25 @@ def test_prompt_builder() -> None:
 def test_mock_llm_provider() -> None:
     """The offline provider should emit parseable extraction JSON and an answer."""
     provider = MockProvider()
-    extraction = json.loads(provider.extract_memories("system", "content"))
-    answer = provider.answer_question("system", "context", "question")
+    # Generic content with no keyword signal should produce an empty memory list.
+    extraction_generic = json.loads(provider.extract_memories("system", "no signal here"))
+    assert extraction_generic == {"memories": []}
 
-    assert extraction == {"memories": []}
+    # Content with explicit engineering signal should produce at least one memory.
+    commit_content = (
+        "Commit: abc123\nAuthor: dev\nDate: 2026\n"
+        "Commit message:\nCache-only storage failed because persistence could not guarantee durability.\n"
+        "File diffs:\n"
+    )
+    extraction_with_signal = json.loads(provider.extract_memories("system", commit_content))
+    assert isinstance(extraction_with_signal.get("memories"), list)
+    assert len(extraction_with_signal["memories"]) >= 1
+    for mem in extraction_with_signal["memories"]:
+        assert mem["type"] in {"decision", "constraint", "failure", "pattern"}
+        assert isinstance(mem["statement"], str) and len(mem["statement"]) > 0
+        assert 0.0 <= mem["confidence_score"] <= 1.0
+
+    answer = provider.answer_question("system", "context", "question")
     assert isinstance(answer, str)
     assert "mock mode" in answer
 

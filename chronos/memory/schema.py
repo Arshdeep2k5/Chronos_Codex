@@ -213,7 +213,7 @@ class MemoryStore:
         with self._connection:
             self._connection.execute(
                 """
-                INSERT INTO activities (
+                INSERT OR IGNORE INTO activities (
                     id, session_id, summary, intent_reasoning, provenance,
                     evidence_ids, files_affected, created_at
                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)

@@ -33,11 +33,22 @@ _PATTERN_RE = re.compile(
 
 # Lines that are clearly noise (whitespace-only, diff headers, file paths, etc.)
 _NOISE_RE = re.compile(
-    r"^(\s*[-+]{3}\s|@@|index\s|diff\s|Binary|commit\s|Author:|Date:|$)|^\s*$",
+    r"^(\s*[-+]{3}\s|@@|index\s|diff\s|Binary|commit\s|Author:|Date:|$)|\s*$",
     re.IGNORECASE,
 )
 
-# A sentence/phrase must be long enough to carry meaning
+# Fragments: ends with a conjunction / colon, or is just a label like "Decision:"
+_FRAGMENT_RE = re.compile(
+    r"(?:\bbecause$|\bwhere$|\band$|\bor$|\bif$|\bwhen$|:$)",
+    re.IGNORECASE,
+)
+
+# Starts with a bullet/list marker — likely an excerpt, not a complete statement
+_BULLET_RE = re.compile(r"^[-*•]\s")
+
+# Minimum word count for a meaningful engineering statement
+_MIN_WORDS = 6
+# Minimum character length (kept as secondary guard)
 _MIN_LEN = 20
 
 
@@ -54,10 +65,24 @@ def _classify(text: str) -> str | None:
     return None
 
 
+def _is_complete_statement(text: str) -> bool:
+    """Return False for sentence fragments that cannot stand alone."""
+    stripped = text.strip()
+    if len(stripped) < _MIN_LEN:
+        return False
+    if len(stripped.split()) < _MIN_WORDS:
+        return False
+    if _FRAGMENT_RE.search(stripped):
+        return False
+    if _BULLET_RE.match(stripped):
+        return False
+    return True
+
+
 def _sentences(text: str) -> list[str]:
-    """Split *text* on sentence boundaries and return non-trivial fragments."""
-    parts = re.split(r"(?<=[.!?])\s+|\n+", text)
-    return [p.strip() for p in parts if len(p.strip()) >= _MIN_LEN]
+    """Split *text* on sentence boundaries and return complete statements."""
+    parts = re.split(r"(?<=[.!?])\s+", text)
+    return [p.strip() for p in parts if _is_complete_statement(p.strip())]
 
 
 def _extract_from_content(content: str) -> list[dict]:
@@ -68,7 +93,7 @@ def _extract_from_content(content: str) -> list[dict]:
     """
     candidates: list[tuple[str, str]] = []  # (statement, type)
 
-    # ---- pass 1: commit message lines ----------------------------------------
+    # ---- pass 1: commit message (before the diff section) --------------------
     in_diff = False
     for line in content.splitlines():
         if line.startswith("File diffs:") or line.startswith("--- "):
@@ -85,7 +110,7 @@ def _extract_from_content(content: str) -> list[dict]:
         if not line.startswith("+"):
             continue
         stripped = line[1:].strip()
-        if _NOISE_RE.match(stripped) or len(stripped) < _MIN_LEN:
+        if _NOISE_RE.match(stripped):
             continue
         for sentence in _sentences(stripped):
             memory_type = _classify(sentence)
@@ -99,8 +124,8 @@ def _extract_from_content(content: str) -> list[dict]:
         key = statement.lower()
         if key not in seen:
             seen.add(key)
-            # Confidence is moderate: we extracted from literal text but
-            # did not apply semantic reasoning.
+            # Confidence is moderate: extracted from literal text without
+            # semantic reasoning. A real LLM provider scores more nuanced.
             memories.append(
                 {
                     "type": memory_type,
