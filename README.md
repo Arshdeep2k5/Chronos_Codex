@@ -426,7 +426,7 @@ Chronos supports two modes of knowledge capture:
 | **Execution** | One-time synchronous CLI command | Background process daemon (`--background` / `-b`) |
 | **Input Source** | Historic Git commits and unified diffs | File modification events (via `watchdog`) |
 | **Trigger Unit** | Scans up to 50 latest commits | Batches edits (≥ 3 files) or explicit commit boundaries |
-| **Automations** | Catalog generation & vector indexing | Runs tests (`pytest`), creates autonomous commits & derives memories |
+| **Automations** | Catalog generation & vector indexing | Derives memories; commit creation is opt-in |
 
 ### Using Continuous Mode (`chronos run`)
 
@@ -435,6 +435,12 @@ Start the Chronos background daemon to watch your workspace in real time:
 ```bash
 # Run in background daemon mode
 chronos run --background
+
+# Allow Chronos to create Git commits while synthesizing
+chronos run --background --commit
+
+# Watch and synthesize without writing commits
+chronos run --background --dry-run
 
 # Check daemon status and PID
 chronos status
@@ -456,13 +462,15 @@ chronos [COMMAND] [ARGS]
 | `index` | `[repo_path]` (default: `.`) | Mine commit history and build the local memory catalog |
 | `ask` | `"<question>"` | Answer a question using semantically retrieved engineering history |
 | `explain` | `<file_path>` | Show recorded engineering decisions and constraints for a file |
-| `run` | `[path] [--background]` | Run the filesystem evidence-collection daemon |
+| `run` | `[path] [--background] [--commit] [--dry-run]` | Run the filesystem evidence-collection daemon |
 | `status` | — | Show lifecycle state for the current project |
 | `stop` | — | Gracefully stop a running daemon |
 
 ### `chronos index`
 
 Walks the repository's commit log (indexing the **latest 50 commits** by default, newest first). This limit is a deliberate MVP optimization to ensure fast local performance and prevent context window exhaustion. It extracts commit messages and file diffs, sending each to the configured LLM provider for memory extraction.
+
+> The continuous daemon no longer creates Git commits by default. Use `--commit` explicitly if you want Chronos to stage and commit synthesized activity.
 
 ```
 $ chronos index .

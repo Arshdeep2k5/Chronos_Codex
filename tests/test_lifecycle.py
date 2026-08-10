@@ -42,6 +42,18 @@ def test_status_recovers_from_non_object_state(tmp_path: Path) -> None:
     assert manager._read_state()["status"] == "stopped"
 
 
+def test_mark_running_records_mode_and_buffered_count(tmp_path: Path, monkeypatch) -> None:
+    manager = LifecycleManager(tmp_path)
+    monkeypatch.setattr("chronos.core.lifecycle.os.getpid", lambda: 4321)
+
+    manager.mark_running(mode="dry-run")
+    manager.note_buffered_evidence(7)
+
+    state = manager._read_state()
+    assert state["mode"] == "dry-run"
+    assert state["buffered_evidence_count"] == 7
+
+
 def test_windows_liveness_probe_handles_live_and_missing_pids() -> None:
     """The Windows API probe avoids the unsupported os.kill(pid, 0) call."""
     if os.name != "nt":

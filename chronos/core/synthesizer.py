@@ -60,12 +60,14 @@ class ActivitySynthesizer:
         llm_provider: LLMProvider,
         reasoning_engine: ReasoningEngine,
         workspace_path: str = ".",
+        commit_enabled: bool = False,
     ) -> None:
         self.buffer = buffer
         self.db_store = db_store
         self.llm_provider = llm_provider
         self.reasoning_engine = reasoning_engine
         self.workspace_path = Path(workspace_path).resolve()
+        self.commit_enabled = commit_enabled
 
     def should_synthesize(self) -> bool:
         """Evaluate semantic boundaries before creating an engineering activity.
@@ -103,8 +105,6 @@ class ActivitySynthesizer:
         ]
         if not eligible_blocks:
             return None
-        if not self._tests_pass():
-            return None
         meaningful_paths = self._meaningful_repository_paths()
         if meaningful_paths is None:
             return None
@@ -113,6 +113,8 @@ class ActivitySynthesizer:
                 [item.id for block in eligible_blocks for item in block]
             )
             logger.info("No meaningful repository changes detected.")
+            return None
+        if self.commit_enabled and not self._tests_pass():
             return None
 
         last_activity: EngineeringActivity | None = None
@@ -158,7 +160,7 @@ class ActivitySynthesizer:
                 "intent_reasoning": intent_reasoning,
             }
             confidence = ConsistencyEngine.calculate_confidence(activity_payload, items)
-            if not self._commit_activity(summary, meaningful_paths):
+            if self.commit_enabled and not self._commit_activity(summary, meaningful_paths):
                 continue
 
             activity = EngineeringActivity(

@@ -28,7 +28,7 @@ class LifecycleManager:
         if status["running"]:
             raise RuntimeError(f"Chronos is already running (PID {status['pid']}).")
 
-    def mark_running(self) -> None:
+    def mark_running(self, mode: str = "collect") -> None:
         """Persist the current process as the running project daemon."""
         self.state_dir.mkdir(parents=True, exist_ok=True)
         self.pid_path.write_text(str(os.getpid()), encoding="utf-8")
@@ -39,6 +39,7 @@ class LifecycleManager:
                 "started_at": datetime.now(timezone.utc).isoformat(),
                 "project": self.project_path.name,
                 "version": self.version,
+                "mode": mode,
             }
         )
 
@@ -54,6 +55,13 @@ class LifecycleManager:
         state = self._read_state()
         state["last_activity"] = summary
         state["last_activity_at"] = datetime.now(timezone.utc).isoformat()
+        self._write_state(state)
+
+    def note_buffered_evidence(self, count: int) -> None:
+        """Record the amount of buffered evidence seen by the daemon."""
+        state = self._read_state()
+        state["buffered_evidence_count"] = max(int(count), 0)
+        state["buffered_evidence_at"] = datetime.now(timezone.utc).isoformat()
         self._write_state(state)
 
     def status(self, clean_stale: bool = True) -> dict[str, object]:

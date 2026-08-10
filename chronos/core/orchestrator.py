@@ -20,4 +20,4 @@ class ContextOrchestrator:
         system_prompt, u_prompt = PromptBuilder.build_context_prompt(
             memories, user_prompt
         )
-        return self.llm_provider.answer_question(system_prompt, system_prompt, u_prompt)
+        return self.llm_provider.answer_question(system_prompt, u_prompt, user_prompt)

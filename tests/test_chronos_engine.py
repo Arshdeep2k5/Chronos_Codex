@@ -325,6 +325,55 @@ def test_synthesizer_skips_clean_worktree_without_provider_call(tmp_path, monkey
     assert buffer.get_buffered_items() == []
 
 
+def test_synthesizer_processes_activity_without_committing_by_default(tmp_path, monkeypatch) -> None:
+    """Default synthesis should derive activity without writing a Git commit."""
+    class MinimalProvider(LLMProvider):
+        def extract_memories(self, system_prompt: str, content: str) -> str:
+            if "engineering activity" in system_prompt.lower():
+                return json.dumps(
+                    {
+                        "summary": "Chronos synthesizes activity without committing by default.",
+                        "intent_reasoning": "Default daemon mode should avoid repository writes.",
+                    }
+                )
+            return json.dumps(
+                {
+                    "memories": [
+                        {
+                            "type": "decision",
+                            "statement": "Chronos records activity-derived memory before commit gating.",
+                            "confidence_score": 0.9,
+                        }
+                    ]
+                }
+            )
+
+        def answer_question(self, system_prompt: str, context: str, question: str) -> str:
+            return ""
+
+    buffer = EvidenceBuffer()
+    buffer.add_item(
+        EvidenceItem(
+            collector_id="test",
+            kind=EvidenceKind.EXPLICIT_EXPLANATION,
+            payload={"text": "Explain the rationale for safe synthesis."},
+        )
+    )
+    provider = MinimalProvider()
+    with MemoryStore(str(tmp_path / "chronos.db")) as store:
+        synth = ActivitySynthesizer(
+            buffer, store, provider, ReasoningEngine(store, provider), commit_enabled=False
+        )
+        monkeypatch.setattr(synth, "_meaningful_repository_paths", lambda: ["chronos/core/query.py"])
+        monkeypatch.setattr(synth, "_tests_pass", lambda: (_ for _ in ()).throw(AssertionError("tests should not run without commit mode")))
+        monkeypatch.setattr(synth, "_commit_activity", lambda summary, paths: (_ for _ in ()).throw(AssertionError("commit should not run without commit mode")))
+
+        activity = synth.synthesize_activity()
+
+    assert activity is not None
+    assert activity.summary
+
+
 def test_context_engine_ranks_and_selects_existing_query_results() -> None:
     """Context generation should reuse query retrieval and cap selected memories."""
     memories = [

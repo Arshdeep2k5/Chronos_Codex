@@ -69,7 +69,7 @@ def _detect_project(path: str = ".") -> Path:
     return Path(repository.working_tree_dir).resolve()
 
 
-def _startup_message(project_path: Path, memory_loaded: bool) -> str:
+def _startup_message(project_path: Path, memory_loaded: bool, mode: str) -> str:
     """Render a Unicode-rich startup summary with a legacy-console fallback."""
     encoding = sys.stdout.encoding or "utf-8"
     try:
@@ -85,6 +85,7 @@ def _startup_message(project_path: Path, memory_loaded: bool) -> str:
         f"Project: {project_path.name}\n"
         f"Repository: {checkmark} detected\n"
         f"Memory: {memory_state}\n"
+        f"Mode: {mode}\n"
         f"Watcher: {checkmark} active\n\n"
         "[bold]Chronos is watching...[/bold]"
     )
@@ -194,6 +195,8 @@ def codex(prompt: str) -> None:
 def run(
     path: str = ".",
     background: bool = typer.Option(False, "--background", "-b"),
+    commit: bool = typer.Option(False, "--commit", help="Allow Chronos to create Git commits."),
+    dry_run: bool = typer.Option(False, "--dry-run", help="Synthesize activities without writing Git commits."),
     worker: bool = typer.Option(False, "--_worker", hidden=True),
 ) -> None:
     """Run the local Chronos evidence-collection daemon until interrupted."""
@@ -233,6 +236,7 @@ def run(
     buffer = EvidenceBuffer()
     collector = FileSystemCollector(str(project_path), buffer)
     stop_event = Event()
+    mode = "commit-enabled" if commit and not dry_run else "dry-run" if dry_run else "collect"
 
     def synthesis_loop() -> None:
         """Run synthesis and semantic indexing on an isolated store connection."""
@@ -245,16 +249,25 @@ def run(
             llm_provider,
             reasoning_engine,
             workspace_path=str(project_path),
+            commit_enabled=commit and not dry_run,
         )
         try:
             while not stop_event.is_set():
                 if synthesizer.should_synthesize():
                     activity = synthesizer.synthesize_activity()
                     if activity is not None:
-                        console.print(
-                            "[bold green]✓ Autonomous Git Commit created: "
-                            f"{activity.summary}[/bold green]"
-                        )
+                        lifecycle.note_activity(activity.summary)
+                        lifecycle.note_buffered_evidence(len(buffer.get_buffered_items()))
+                        if commit and not dry_run:
+                            console.print(
+                                "[bold green]✓ Autonomous Git Commit created: "
+                                f"{activity.summary}[/bold green]"
+                            )
+                        else:
+                            console.print(
+                                "[bold green]✓ Chronos synthesized activity: "
+                                f"{activity.summary}[/bold green]"
+                            )
                 stop_event.wait(1)
         finally:
             query_engine.close()
@@ -262,8 +275,9 @@ def run(
     synthesis_thread = Thread(target=synthesis_loop, daemon=True)
     collector.start()
     synthesis_thread.start()
-    lifecycle.mark_running()
-    console.print(_startup_message(project_path, memory_loaded))
+    lifecycle.mark_running(mode=mode)
+    lifecycle.note_buffered_evidence(len(buffer.get_buffered_items()))
+    console.print(_startup_message(project_path, memory_loaded, mode))
 
     def request_stop(_signum: int, _frame: object) -> None:
         stop_event.set()
@@ -311,9 +325,11 @@ def status() -> None:
         Panel(
             f"Project: {project_path.name}\n\n"
             f"State: {'[green]Running[/green]' if state['running'] else '[yellow]Stopped[/yellow]'}\n"
+            f"Mode: {state.get('mode') or 'collect'}\n"
             f"PID: {state.get('pid') or '—'}\n"
             f"Started: {state.get('started_at') or '—'}\n"
-            f"Last activity: {state.get('last_activity') or '—'}",
+            f"Last activity: {state.get('last_activity') or '—'}\n"
+            f"Buffered evidence: {state.get('buffered_evidence_count', 0)}",
             title="Chronos Status",
         )
     )
