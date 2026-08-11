@@ -133,6 +133,17 @@ def _status_panel_text(state: dict[str, object], project_name: str) -> str:
     return "\n".join(lines)
 
 
+def _top_memory_preview(memories: list[EngineeringMemory]) -> str:
+    """Summarize the most useful extracted memories for first-run feedback."""
+    if not memories:
+        return "No durable engineering memories were extracted."
+    preview = []
+    for memory in memories[:3]:
+        file_hint = memory.evidence.files_affected[0] if memory.evidence.files_affected else "no file hint"
+        preview.append(f"- [{memory.type.value}] {memory.statement} ({file_hint})")
+    return "\n".join(preview)
+
+
 @app.command()
 def index(repo_path: str = typer.Argument(".")) -> None:
     """Mine a repository's commits and index their engineering memories."""
@@ -172,6 +183,13 @@ def index(repo_path: str = typer.Argument(".")) -> None:
                 f"• `chronos explain {file_hint}`",
                 title="Next Steps",
                 border_style="cyan",
+            )
+        )
+        console.print(
+            Panel(
+                _top_memory_preview(all_memories),
+                title="Useful Memories",
+                border_style="green",
             )
         )
     else:
@@ -239,6 +257,13 @@ def ask(question: str) -> None:
             answer,
             title="Chronos Answer",
             border_style="green",
+        )
+    )
+    console.print(
+        Panel(
+            ContextRenderer.render_to_markdown(context),
+            title="Chronos Context",
+            border_style="cyan",
         )
     )
     if context.warnings:

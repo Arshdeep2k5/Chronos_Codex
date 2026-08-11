@@ -50,7 +50,17 @@ def test_index_passes_project_path_to_query_engine(monkeypatch, tmp_path) -> Non
             pass
 
         def mine_commits(self):
-            return []
+            from chronos.core.archaeology import RawCommitContext
+
+            return [
+                RawCommitContext(
+                    commit_hash="abc123",
+                    message="Fix storage path regression",
+                    date="2026-08-11T00:00:00",
+                    author="Dev <dev@example.com>",
+                    diffs={"chronos/core/query.py": "+ fix"},
+                )
+            ]
 
     class FakeQueryEngine:
         llm_provider = MockProvider()
@@ -130,3 +140,63 @@ def test_help_includes_examples() -> None:
     assert "Examples:" in result.output
     assert "chronos index ." in result.output
     assert "chronos run --dry-run" in result.output
+
+
+def test_index_shows_useful_memory_preview(monkeypatch) -> None:
+    """index() should show users an immediate, concrete memory preview."""
+    from chronos.memory.models import EngineeringMemory, Evidence, MemoryType
+
+    class FakeArchaeology:
+        def __init__(self, repo_path: str) -> None:
+            pass
+
+        def mine_commits(self):
+            from chronos.core.archaeology import RawCommitContext
+
+            return [
+                RawCommitContext(
+                    commit_hash="abc123",
+                    message="Document local storage",
+                    date="2026-08-11T00:00:00",
+                    author="Dev <dev@example.com>",
+                    diffs={"chronos/core/query.py": "+ docs"},
+                )
+            ]
+
+    class FakeQueryEngine:
+        llm_provider = MockProvider()
+
+        def index_memories(self, memories) -> None:
+            pass
+
+        def close(self) -> None:
+            return None
+
+    class FakeExtractor:
+        def __init__(self, provider) -> None:
+            pass
+
+        def process_commit(self, commit):
+            assert commit is not None
+            return [
+                EngineeringMemory(
+                    type=MemoryType.DECISION,
+                    statement="SQLite is the canonical local store.",
+                    confidence_score=0.9,
+                    evidence=Evidence(
+                        commit_hash="abc",
+                        files_affected=["chronos/core/query.py"],
+                        source_type="commit",
+                    ),
+                )
+            ]
+
+    monkeypatch.setattr("chronos.cli.ArchaeologyEngine", FakeArchaeology)
+    monkeypatch.setattr("chronos.cli.MemoryExtractor", FakeExtractor)
+    monkeypatch.setattr("chronos.cli._build_query_engine", lambda provider, project_path=None: FakeQueryEngine())
+
+    result = CliRunner().invoke(app, ["index", "."], catch_exceptions=False)
+
+    assert result.exit_code == 0
+    assert "Useful Memories" in result.output
+    assert "SQLite is the canonical local store." in result.output

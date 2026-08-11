@@ -26,6 +26,7 @@ from chronos.core.query import SupportingEvidence
 from chronos.core.prompt_builder import PromptBuilder
 from chronos.core.reasoning import ReasoningEngine
 from chronos.core.synthesizer import ActivitySynthesizer
+from chronos.utils.prompts import ANSWER_PROMPT
 from chronos.memory.models import (
     ConfidenceState,
     EngineeringMemory,
@@ -207,6 +208,17 @@ def test_prompt_builder() -> None:
     assert "Decision 5" in system_prompt
     assert "Decision 6" not in system_prompt
     assert user_prompt == "Implement safe payment retries"
+
+
+def test_answer_prompt_requests_structured_sections() -> None:
+    """The answer prompt should guide LLMs toward a consistent UX format."""
+    for heading in (
+        "What Chronos found",
+        "Why it matters",
+        "What evidence supports this",
+        "Confidence / caveat",
+    ):
+        assert heading in ANSWER_PROMPT
 
 
 def test_mock_llm_provider() -> None:
