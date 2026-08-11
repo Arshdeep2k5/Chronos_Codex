@@ -64,6 +64,31 @@ The goal is straightforward: an AI agent that understands *why* code was written
 
 ---
 
+## When To Use Chronos
+
+Use Chronos when you want an LLM to answer questions like:
+
+- Why was this architecture chosen?
+- What constraint caused this implementation?
+- What failure led to this pattern being avoided?
+- What should I not break while changing this file?
+
+Chronos is most useful on repos with real Git history and decisions worth preserving. It is less useful on tiny, brand-new, or mostly documentation-only projects.
+
+---
+
+## What You Get On First Run
+
+- `chronos index .` mines recent commits and stores durable memories locally.
+- `chronos ask` turns a question into a history-aware answer.
+- `chronos explain` summarizes why a file exists the way it does.
+- `chronos run --dry-run` watches a workspace and shows what would be synthesized without writing commits.
+- `chronos doctor` tells you whether your repo, provider, and daemon are ready.
+
+If Chronos finds little or no useful history, it will say so instead of pretending to know.
+
+---
+
 ## Key Capabilities
 
 - Converts Git history into typed, confidence-scored engineering memory
@@ -400,7 +425,7 @@ Chronos stores its knowledge catalog in `.chronos/` at the root of each reposito
 ## Quick Start
 
 ```bash
-# 1. Navigate to any Git repository
+# 1. Navigate to a Git repository with meaningful history
 cd /path/to/your/project
 
 # 2. Index the commit history
@@ -411,7 +436,18 @@ chronos ask "Why is SQLite used instead of a full database server?"
 
 # 4. Explain the engineering history of a specific file
 chronos explain payments.py
+
+# 5. Check readiness or run in dry-run mode
+chronos doctor
+chronos run --dry-run
 ```
+
+If you are not sure what to ask next after indexing, try one of these:
+
+- `chronos ask "Why was this design chosen?"`
+- `chronos ask "What constraint should I preserve here?"`
+- `chronos explain chronos/core/query.py`
+- `chronos explain chronos/core/synthesizer.py`
 
 ---
 
@@ -464,6 +500,8 @@ chronos [COMMAND] [ARGS]
 | `explain` | `<file_path>` | Show recorded engineering decisions and constraints for a file |
 | `run` | `[path] [--background] [--commit] [--dry-run]` | Run the filesystem evidence-collection daemon |
 | `status` | — | Show lifecycle state for the current project |
+| `doctor` | — | Check repo readiness, provider status, and daemon state |
+| `diagnose` | — | Alias for `doctor` |
 | `stop` | — | Gracefully stop a running daemon |
 
 ### `chronos index`

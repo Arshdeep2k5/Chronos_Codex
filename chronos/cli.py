@@ -32,7 +32,19 @@ from chronos.memory.schema import MemoryStore
 from chronos.utils.prompts import ANSWER_PROMPT
 from chronos.utils.renderer import ContextRenderer
 
-app = typer.Typer(help="Turn Git history into searchable engineering knowledge.")
+app = typer.Typer(
+    help=(
+        "Turn Git history into searchable engineering knowledge.\n\n"
+        "Examples:\n"
+        "  chronos index .\n"
+        "  chronos ask \"Why was SQLite chosen?\"\n"
+        "  chronos explain chronos/core/query.py\n"
+        "  chronos run --dry-run\n"
+        "  chronos status\n"
+        "  chronos stop"
+    ),
+    rich_markup_mode="markdown",
+)
 console = Console()
 
 
@@ -91,6 +103,36 @@ def _startup_message(project_path: Path, memory_loaded: bool, mode: str) -> str:
     )
 
 
+def _provider_name(provider: LLMProvider) -> str:
+    """Return a short provider label for CLI diagnostics."""
+    return provider.__class__.__name__.removesuffix("Provider")
+
+
+def _status_panel_text(state: dict[str, object], project_name: str) -> str:
+    """Render a human-friendly daemon state summary."""
+    mode_label = "Mode" if state.get("running") else "Last mode"
+    lines = [
+        f"Project: {project_name}",
+        "",
+        f"State: {'[green]Running[/green]' if state['running'] else '[yellow]Stopped[/yellow]'}",
+        f"{mode_label}: {state.get('mode') or 'collect'}",
+        f"PID: {state.get('pid') or '—'}",
+        f"Started: {state.get('started_at') or '—'}",
+        f"Last activity: {state.get('last_activity') or '—'}",
+        f"Last status: {state.get('last_status') or '—'}",
+        f"Last failure: {state.get('last_failure') or '—'}",
+        f"Buffered evidence: {state.get('buffered_evidence_count', 0)}",
+    ]
+    if not state.get("running"):
+        lines.extend(
+            [
+                "",
+                "Next step: run `chronos index .` to build memories, then `chronos ask \"Why was this design chosen?\"`.",
+            ]
+        )
+    return "\n".join(lines)
+
+
 @app.command()
 def index(repo_path: str = typer.Argument(".")) -> None:
     """Mine a repository's commits and index their engineering memories."""
@@ -120,6 +162,28 @@ def index(repo_path: str = typer.Argument(".")) -> None:
     for memory_type in MemoryType:
         table.add_row(memory_type.value.title(), str(counts[memory_type]))
     console.print(table)
+    if all_memories:
+        primary = all_memories[0]
+        file_hint = primary.evidence.files_affected[0] if primary.evidence.files_affected else "chronos/core/query.py"
+        console.print(
+            Panel(
+                "Try next:\n"
+                f"• `chronos ask \"Why was {file_hint} changed?\"`\n"
+                f"• `chronos explain {file_hint}`",
+                title="Next Steps",
+                border_style="cyan",
+            )
+        )
+    else:
+        console.print(
+            Panel(
+                "No durable engineering memories were extracted.\n"
+                "That usually means the history is too small, too noisy, or no provider is configured.\n"
+                "Try a repo with rationale-bearing commits, then run `chronos index .` again.",
+                title="Index Result",
+                border_style="yellow",
+            )
+        )
 
 
 @app.command()
@@ -139,7 +203,15 @@ def explain(file_path: str) -> None:
         query_engine.close()
 
     if not context.memories and not context.evidence.source_evidence and not context.evidence.git_evidence:
-        console.print(Panel(f"No engineering memory found for [bold]{file_path}[/bold]."))
+        console.print(
+            Panel(
+                f"No engineering memory found for [bold]{file_path}[/bold].\n"
+                "What this means: Chronos did not find strong historical evidence for that file yet.\n"
+                "Try `chronos index .` on a repo with more rationale-bearing history, or ask about a different file.",
+                title="No History Found",
+                border_style="yellow",
+            )
+        )
         return
 
     history = ContextRenderer.render_to_markdown(context)
@@ -156,12 +228,28 @@ def ask(question: str) -> None:
             context = ContextEngine(query_engine).generate_context(
                 ContextRequest(operation="edit", prompt=question)
             )
+            rendered_context = ContextRenderer.render_to_markdown(context)
             answer = llm_provider.answer_question(
-                ANSWER_PROMPT, ContextRenderer.render_to_markdown(context), question
+                ANSWER_PROMPT, rendered_context, question
             )
     finally:
         query_engine.close()
-    console.print(Panel(answer, title="Chronos Answer", border_style="green"))
+    console.print(
+        Panel(
+            answer,
+            title="Chronos Answer",
+            border_style="green",
+        )
+    )
+    if context.warnings:
+        console.print(
+            Panel(
+                "\n".join(context.warnings)
+                + "\n\nTry asking about a specific file, decision, constraint, or failure.",
+                title="Evidence Note",
+                border_style="yellow",
+            )
+        )
 
 
 @app.command()
@@ -205,6 +293,9 @@ def run(
     except ValueError as exc:
         console.print(f"[bold red]{exc}[/bold red]")
         raise typer.Exit(code=1) from exc
+    if commit and dry_run:
+        console.print("[bold red]Use either --commit or --dry-run, not both.[/bold red]")
+        raise typer.Exit(code=2)
 
     memory_database = project_path / ".chronos" / "chronos.db"
     memory_loaded = memory_database.exists()
@@ -214,6 +305,7 @@ def run(
         lifecycle.prepare_start()
     except RuntimeError as exc:
         console.print(f"[bold yellow]{exc}[/bold yellow]")
+        lifecycle.note_failure(str(exc))
         raise typer.Exit(code=1) from exc
 
     if background and not worker:
@@ -278,6 +370,15 @@ def run(
     lifecycle.mark_running(mode=mode)
     lifecycle.note_buffered_evidence(len(buffer.get_buffered_items()))
     console.print(_startup_message(project_path, memory_loaded, mode))
+    if not commit and not dry_run:
+        console.print(
+            Panel(
+                "Chronos is in safe collection mode.\n"
+                "Use `chronos run --dry-run` to inspect synthesis without writes, or `chronos run --commit` to allow Git commits.",
+                title="Mode",
+                border_style="cyan",
+            )
+        )
 
     def request_stop(_signum: int, _frame: object) -> None:
         stop_event.set()
@@ -321,18 +422,7 @@ def status() -> None:
         console.print(f"[bold red]{exc}[/bold red]")
         raise typer.Exit(code=1) from exc
     state = LifecycleManager(project_path).status(clean_stale=True)
-    console.print(
-        Panel(
-            f"Project: {project_path.name}\n\n"
-            f"State: {'[green]Running[/green]' if state['running'] else '[yellow]Stopped[/yellow]'}\n"
-            f"Mode: {state.get('mode') or 'collect'}\n"
-            f"PID: {state.get('pid') or '—'}\n"
-            f"Started: {state.get('started_at') or '—'}\n"
-            f"Last activity: {state.get('last_activity') or '—'}\n"
-            f"Buffered evidence: {state.get('buffered_evidence_count', 0)}",
-            title="Chronos Status",
-        )
-    )
+    console.print(Panel(_status_panel_text(state, project_path.name), title="Chronos Status"))
 
 
 @app.command()
@@ -352,8 +442,35 @@ def stop() -> None:
 
 @app.command()
 def doctor() -> None:
-    """Reserve diagnostics for a future release."""
-    _reserved_command("doctor")
+    """Inspect readiness, provider status, and daemon state for this project."""
+    try:
+        project_path = _detect_project()
+    except ValueError as exc:
+        console.print(f"[bold red]{exc}[/bold red]")
+        raise typer.Exit(code=1) from exc
+    provider = get_llm_provider()
+    state = LifecycleManager(project_path).status(clean_stale=True)
+    db_path, chroma_path = _storage_paths(project_path)
+    mode_label = "Mode" if state.get("running") else "Last mode"
+    lines = [
+        f"Repo: [green]OK[/green] ({project_path.name})",
+        f"Provider: [green]OK[/green] ({_provider_name(provider)})",
+        f"Daemon: {'[green]Running[/green]' if state['running'] else '[yellow]Stopped[/yellow]'}",
+        f"{mode_label}: {state.get('mode') or 'collect'}",
+        f"State DB: {db_path}",
+        f"Chroma store: {chroma_path}",
+    ]
+    if not state.get("running"):
+        lines.append(
+            "Hint: run `chronos index .` or `chronos run --dry-run` to populate memories."
+        )
+    console.print(Panel("\n".join(lines), title="Chronos Doctor", border_style="cyan"))
+
+
+@app.command()
+def diagnose() -> None:
+    """Alias for `doctor`."""
+    doctor()
 
 
 def main() -> None:

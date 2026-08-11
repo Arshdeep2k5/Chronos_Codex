@@ -40,6 +40,7 @@ class LifecycleManager:
                 "project": self.project_path.name,
                 "version": self.version,
                 "mode": mode,
+                "last_status": "Chronos started successfully.",
             }
         )
 
@@ -55,6 +56,7 @@ class LifecycleManager:
         state = self._read_state()
         state["last_activity"] = summary
         state["last_activity_at"] = datetime.now(timezone.utc).isoformat()
+        state["last_status"] = f"Latest synthesized activity: {summary}"
         self._write_state(state)
 
     def note_buffered_evidence(self, count: int) -> None:
@@ -62,6 +64,14 @@ class LifecycleManager:
         state = self._read_state()
         state["buffered_evidence_count"] = max(int(count), 0)
         state["buffered_evidence_at"] = datetime.now(timezone.utc).isoformat()
+        self._write_state(state)
+
+    def note_failure(self, message: str) -> None:
+        """Record the last user-visible failure for diagnosis."""
+        state = self._read_state()
+        state["last_failure"] = message
+        state["last_failure_at"] = datetime.now(timezone.utc).isoformat()
+        state["last_status"] = message
         self._write_state(state)
 
     def status(self, clean_stale: bool = True) -> dict[str, object]:

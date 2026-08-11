@@ -105,3 +105,28 @@ def test_mock_provider_filters_sentence_fragments() -> None:
         assert not stmt.strip().startswith("-"), f"Bullet fragment leaked: {stmt!r}"
         assert len(stmt.split()) >= 6, f"Too-short statement leaked: {stmt!r}"
 
+
+def test_doctor_reports_readiness(monkeypatch, tmp_path) -> None:
+    """doctor() should summarize repo, provider, daemon, and storage state."""
+    import subprocess
+
+    subprocess.run(["git", "init"], cwd=tmp_path, check=True, capture_output=True)
+    monkeypatch.chdir(tmp_path)
+
+    result = CliRunner().invoke(app, ["doctor"], catch_exceptions=False, env={})
+
+    assert result.exit_code == 0
+    assert "Chronos Doctor" in result.output
+    assert "Repo:" in result.output
+    assert "Provider:" in result.output
+    assert "Daemon:" in result.output
+
+
+def test_help_includes_examples() -> None:
+    """Top-level help should give users an immediate usage path."""
+    result = CliRunner().invoke(app, ["--help"])
+
+    assert result.exit_code == 0
+    assert "Examples:" in result.output
+    assert "chronos index ." in result.output
+    assert "chronos run --dry-run" in result.output
