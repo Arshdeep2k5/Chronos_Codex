@@ -44,6 +44,13 @@ class LifecycleManager:
             }
         )
 
+    def note_provider_mode(self, provider_mode: str) -> None:
+        """Record which provider mode is currently active."""
+        state = self._read_state()
+        state["provider_mode"] = provider_mode
+        state["provider_mode_at"] = datetime.now(timezone.utc).isoformat()
+        self._write_state(state)
+
     def mark_stopped(self) -> None:
         """Persist a stopped state and remove the live PID marker."""
         state = self._read_state()

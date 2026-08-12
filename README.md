@@ -420,6 +420,16 @@ cp .env.example .env
 
 Chronos stores its knowledge catalog in `.chronos/` at the root of each repository it indexes. This directory is safe to add to `.gitignore`.
 
+## Setup Checklist
+
+Use this when you want the shortest path from clone to a working first run:
+
+1. Install the package with `pip install -e .`
+2. Configure one provider key, or accept mock/offline mode for evaluation
+3. Run `chronos doctor` to verify repo, provider, and daemon readiness
+4. Run `chronos index .` inside a Git repository with some history
+5. Ask a question with `chronos ask "Why was this design chosen?"`
+
 ---
 
 ## Quick Start
@@ -428,17 +438,19 @@ Chronos stores its knowledge catalog in `.chronos/` at the root of each reposito
 # 1. Navigate to a Git repository with meaningful history
 cd /path/to/your/project
 
-# 2. Index the commit history
+# 2. Verify readiness
+chronos doctor
+
+# 3. Index the commit history
 chronos index .
 
-# 3. Ask a question grounded in that history
+# 4. Ask a question grounded in that history
 chronos ask "Why is SQLite used instead of a full database server?"
 
-# 4. Explain the engineering history of a specific file
+# 5. Explain the engineering history of a specific file
 chronos explain payments.py
 
-# 5. Check readiness or run in dry-run mode
-chronos doctor
+# 6. Check daemon behavior in dry-run mode
 chronos run --dry-run
 ```
 
@@ -507,6 +519,8 @@ chronos [COMMAND] [ARGS]
 ### `chronos index`
 
 Walks the repository's commit log (indexing the **latest 50 commits** by default, newest first). This limit is a deliberate MVP optimization to ensure fast local performance and prevent context window exhaustion. It extracts commit messages and file diffs, sending each to the configured LLM provider for memory extraction.
+
+The CLI prints a short stage-by-stage progress summary while it works so users can see whether it is detecting the repository, mining commits, extracting memories, or storing results.
 
 > The continuous daemon no longer creates Git commits by default. Use `--commit` explicitly if you want Chronos to stage and commit synthesized activity.
 

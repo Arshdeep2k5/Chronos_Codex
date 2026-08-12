@@ -108,6 +108,14 @@ def _provider_name(provider: LLMProvider) -> str:
     return provider.__class__.__name__.removesuffix("Provider")
 
 
+def _provider_mode_name(provider: LLMProvider) -> str:
+    """Return a human-readable provider mode label."""
+    provider_name = _provider_name(provider)
+    if provider_name == "Mock":
+        return f"{provider_name} (mock/offline)"
+    return f"{provider_name} (real)"
+
+
 def _status_panel_text(state: dict[str, object], project_name: str) -> str:
     """Render a human-friendly daemon state summary."""
     mode_label = "Mode" if state.get("running") else "Last mode"
@@ -121,6 +129,7 @@ def _status_panel_text(state: dict[str, object], project_name: str) -> str:
         f"Last activity: {state.get('last_activity') or '—'}",
         f"Last status: {state.get('last_status') or '—'}",
         f"Last failure: {state.get('last_failure') or '—'}",
+        f"Provider mode: {state.get('provider_mode') or 'unknown'}",
         f"Buffered evidence: {state.get('buffered_evidence_count', 0)}",
     ]
     if not state.get("running"):
@@ -155,14 +164,25 @@ def index(repo_path: str = typer.Argument(".")) -> None:
         raise typer.Exit(code=1) from exc
 
     llm_provider = get_llm_provider()
+    console.print("[bold cyan]Stage 1/4:[/bold cyan] Detecting repository and loading provider...")
     query_engine = _build_query_engine(llm_provider, project_path)
     extractor = MemoryExtractor(query_engine.llm_provider)
     all_memories: list[EngineeringMemory] = []
     try:
-        with console.status("[bold cyan]Mining Git history and extracting memories..."):
-            for commit in archaeology.mine_commits():
-                all_memories.extend(extractor.process_commit(commit))
-            query_engine.index_memories(all_memories)
+        commits = archaeology.mine_commits()
+        total_commits = len(commits)
+        console.print(f"[bold cyan]Stage 2/4:[/bold cyan] Mining {total_commits} commit(s)...")
+        for index_count, commit in enumerate(commits, start=1):
+            console.print(
+                f"[cyan]  • Commit {index_count}/{total_commits}[/cyan] {commit.commit_hash[:7]}"
+            )
+            extracted = extractor.process_commit(commit)
+            if extracted:
+                console.print(f"[green]    extracted {len(extracted)} memory/memories[/green]")
+            all_memories.extend(extracted)
+        console.print(f"[bold cyan]Stage 3/4:[/bold cyan] Indexing {len(all_memories)} extracted memories...")
+        query_engine.index_memories(all_memories)
+        console.print("[bold cyan]Stage 4/4:[/bold cyan] Finished indexing.")
     finally:
         query_engine.close()
 
@@ -196,7 +216,8 @@ def index(repo_path: str = typer.Argument(".")) -> None:
         console.print(
             Panel(
                 "No durable engineering memories were extracted.\n"
-                "That usually means the history is too small, too noisy, or no provider is configured.\n"
+                f"Provider mode: {_provider_mode_name(llm_provider)}\n"
+                "That usually means the history is too small, too noisy, or the provider returned no usable memories.\n"
                 "Try a repo with rationale-bearing commits, then run `chronos index .` again.",
                 title="Index Result",
                 border_style="yellow",
@@ -233,7 +254,13 @@ def explain(file_path: str) -> None:
         return
 
     history = ContextRenderer.render_to_markdown(context)
-    console.print(Panel(history, title=f"Engineering History: {file_path}", border_style="cyan"))
+    console.print(
+        Panel(
+            history,
+            title=f"File History: {file_path}",
+            border_style="cyan",
+        )
+    )
 
 
 @app.command()
@@ -350,6 +377,7 @@ def run(
         )
         return
     llm_provider = get_llm_provider()
+    provider_mode = _provider_mode_name(llm_provider)
     buffer = EvidenceBuffer()
     collector = FileSystemCollector(str(project_path), buffer)
     stop_event = Event()
@@ -393,8 +421,10 @@ def run(
     collector.start()
     synthesis_thread.start()
     lifecycle.mark_running(mode=mode)
+    lifecycle.note_provider_mode(provider_mode)
     lifecycle.note_buffered_evidence(len(buffer.get_buffered_items()))
     console.print(_startup_message(project_path, memory_loaded, mode))
+    console.print(f"[bold cyan]Provider mode:[/bold cyan] {provider_mode}")
     if not commit and not dry_run:
         console.print(
             Panel(
@@ -432,7 +462,7 @@ def _reserved_command(command_name: str) -> None:
     )
 
 
-@app.command()
+@app.command(hidden=True)
 def init() -> None:
     """Reserve project initialization for a future release."""
     _reserved_command("init")
@@ -447,6 +477,7 @@ def status() -> None:
         console.print(f"[bold red]{exc}[/bold red]")
         raise typer.Exit(code=1) from exc
     state = LifecycleManager(project_path).status(clean_stale=True)
+    state["provider_mode"] = _provider_mode_name(get_llm_provider())
     console.print(Panel(_status_panel_text(state, project_path.name), title="Chronos Status"))
 
 
@@ -479,7 +510,7 @@ def doctor() -> None:
     mode_label = "Mode" if state.get("running") else "Last mode"
     lines = [
         f"Repo: [green]OK[/green] ({project_path.name})",
-        f"Provider: [green]OK[/green] ({_provider_name(provider)})",
+        f"Provider: [green]OK[/green] ({_provider_mode_name(provider)})",
         f"Daemon: {'[green]Running[/green]' if state['running'] else '[yellow]Stopped[/yellow]'}",
         f"{mode_label}: {state.get('mode') or 'collect'}",
         f"State DB: {db_path}",

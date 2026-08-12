@@ -130,6 +130,21 @@ def test_doctor_reports_readiness(monkeypatch, tmp_path) -> None:
     assert "Repo:" in result.output
     assert "Provider:" in result.output
     assert "Daemon:" in result.output
+    assert "mock/offline" in result.output
+
+
+def test_status_reports_provider_mode(monkeypatch, tmp_path) -> None:
+    """status() should expose whether Chronos is using mock or real provider mode."""
+    import subprocess
+
+    subprocess.run(["git", "init"], cwd=tmp_path, check=True, capture_output=True)
+    monkeypatch.chdir(tmp_path)
+
+    result = CliRunner().invoke(app, ["status"], catch_exceptions=False, env={})
+
+    assert result.exit_code == 0
+    assert "Provider mode:" in result.output
+    assert "mock/offline" in result.output
 
 
 def test_help_includes_examples() -> None:
@@ -140,6 +155,7 @@ def test_help_includes_examples() -> None:
     assert "Examples:" in result.output
     assert "chronos index ." in result.output
     assert "chronos run --dry-run" in result.output
+    assert "init" not in result.output
 
 
 def test_index_shows_useful_memory_preview(monkeypatch) -> None:
