@@ -107,10 +107,20 @@ class FileSystemCollector(EvidenceCollector):
 
     def _is_ignored(self, path: Path) -> bool:
         """Return whether the path is in an excluded workspace directory."""
-        return any(
+        if any(
             part in self._IGNORED_DIRECTORIES or "pycache" in part.lower()
             for part in path.parts
-        )
+        ):
+            return True
+        try:
+            if path.is_symlink() or any(p.is_symlink() for p in path.parents):
+                try:
+                    path.resolve().relative_to(self.workspace_path)
+                except ValueError:
+                    return True
+        except Exception:
+            return True
+        return False
 
     @staticmethod
     def _is_binary(path: Path, event_type: str) -> bool:

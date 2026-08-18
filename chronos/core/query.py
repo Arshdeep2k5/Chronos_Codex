@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 import logging
+import sqlite3
 
 import chromadb
 from chromadb.config import Settings
@@ -67,24 +68,35 @@ class _NullMemoryStore:
     def get_activities_by_files(self, file_paths: list[str]) -> list[EngineeringActivity]:
         return []
 
+    def close(self) -> None:
+        return None
+
 
 class QueryEngine:
     """Persist, retrieve, and synthesize answers from engineering memories."""
 
     def __init__(self, db_path: str, chroma_path: str, llm_provider: LLMProvider) -> None:
         """Initialize local relational and vector stores."""
-        Path(chroma_path).expanduser().mkdir(parents=True, exist_ok=True)
-        self.memory_store = MemoryStore(db_path)
-        self.chroma_client = chromadb.PersistentClient(
-            path=chroma_path,
-            settings=Settings(
-                anonymized_telemetry=False,
-                chroma_product_telemetry_impl="chronos.core.telemetry.NoOpProductTelemetry",
-            ),
-        )
-        self.collection = self.chroma_client.get_or_create_collection(
-            name="chronos_memories"
-        )
+        self._storage_error: str | None = None
+        try:
+            Path(chroma_path).expanduser().mkdir(parents=True, exist_ok=True)
+            self.memory_store = MemoryStore(db_path)
+            self.chroma_client = chromadb.PersistentClient(
+                path=chroma_path,
+                settings=Settings(
+                    anonymized_telemetry=False,
+                    chroma_product_telemetry_impl="chronos.core.telemetry.NoOpProductTelemetry",
+                ),
+            )
+            self.collection = self.chroma_client.get_or_create_collection(
+                name="chronos_memories"
+            )
+        except (OSError, sqlite3.DatabaseError, RuntimeError, ValueError) as exc:
+            logger.warning("Chronos storage unavailable; using safe empty stores: %s", exc)
+            self._storage_error = str(exc)
+            self.memory_store = _NullMemoryStore()
+            self.chroma_client = None
+            self.collection = _NullCollection()
         self.llm_provider = llm_provider
         self.workspace_path = self._workspace_from_db_path(db_path)
         self._services = RetrievalServices(self.workspace_path, self.collection, self.memory_store)
@@ -96,6 +108,8 @@ class QueryEngine:
         """
         if not memories:
             return
+        if self._storage_error:
+            raise RuntimeError(f"Chronos storage is unavailable: {self._storage_error}")
 
         for memory in memories:
             self.memory_store.save_memory(memory)

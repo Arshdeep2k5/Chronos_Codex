@@ -46,6 +46,9 @@ _FRAGMENT_RE = re.compile(
 # Starts with a bullet/list marker — likely an excerpt, not a complete statement
 _BULLET_RE = re.compile(r"^[-*•]\s")
 
+# Comment- or role-style lines are often instruction-like noise in diffs.
+_ROLE_PREFIX_RE = re.compile(r"^(?:#\s*|(?:system|assistant|user|developer)\s*:\s*)", re.IGNORECASE)
+
 # Minimum word count for a meaningful engineering statement
 _MIN_WORDS = 6
 # Minimum character length (kept as secondary guard)
@@ -69,6 +72,8 @@ def _is_complete_statement(text: str) -> bool:
     """Return False for sentence fragments that cannot stand alone."""
     stripped = text.strip()
     if len(stripped) < _MIN_LEN:
+        return False
+    if _ROLE_PREFIX_RE.match(stripped):
         return False
     if len(stripped.split()) < _MIN_WORDS:
         return False

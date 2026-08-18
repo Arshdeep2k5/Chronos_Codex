@@ -258,6 +258,7 @@ class ActivitySynthesizer:
 
     def _commit_activity(self, summary: str, meaningful_paths: list[str]) -> bool:
         """Stage the workspace and create the activity's autonomous Git commit."""
+        meaningful_paths = [p for p in meaningful_paths if not p.startswith("-")]
         if not meaningful_paths:
             logger.info("No meaningful repository changes detected.")
             return True

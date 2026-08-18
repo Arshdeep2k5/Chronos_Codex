@@ -148,11 +148,24 @@ class ReasoningEngine:
         existing: EngineeringMemory, candidate: EngineeringMemory
     ) -> EngineeringMemory:
         """Retain one canonical memory while preserving stronger new wording/evidence."""
-        statement = (
-            candidate.statement
-            if len(candidate.statement) > len(existing.statement)
-            else existing.statement
-        )
+        existing_tokens = ReasoningEngine._meaningful_tokens(existing.statement)
+        candidate_tokens = ReasoningEngine._meaningful_tokens(candidate.statement)
+        
+        union = existing_tokens.union(candidate_tokens)
+        intersection = existing_tokens.intersection(candidate_tokens)
+        
+        jaccard = len(intersection) / len(union) if union else 1.0
+        overlap = len(intersection) / len(existing_tokens) if existing_tokens else 1.0
+        
+        if (
+            len(candidate.statement) > len(existing.statement)
+            and jaccard >= 0.5
+            and overlap >= 0.7
+        ):
+            statement = candidate.statement
+        else:
+            statement = existing.statement
+
         files_affected = list(
             dict.fromkeys(existing.evidence.files_affected + candidate.evidence.files_affected)
         )
