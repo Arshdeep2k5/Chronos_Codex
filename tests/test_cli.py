@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import os
+
 from typer.testing import CliRunner
 
 from chronos.cli import app
+from chronos.cli import _ensure_groq_api_key
 from chronos.core.llm.mock import MockProvider
 
 
@@ -89,6 +92,68 @@ def test_index_passes_project_path_to_query_engine(monkeypatch, tmp_path) -> Non
     assert captured_project_paths[0].resolve() == tmp_path.resolve()
 
 
+def test_index_succeeds_for_freshly_initialized_repository(monkeypatch, tmp_path) -> None:
+    """A `git init` repository must index as an empty history, not crash."""
+    import subprocess
+
+    class FakeQueryEngine:
+        llm_provider = MockProvider()
+
+        def index_memories(self, memories) -> None:
+            assert memories == []
+
+        def close(self) -> None:
+            return None
+
+    subprocess.run(["git", "init"], cwd=tmp_path, check=True, capture_output=True)
+    monkeypatch.setattr("chronos.cli._build_query_engine", lambda provider, project_path=None: FakeQueryEngine())
+
+    result = CliRunner().invoke(app, ["index", str(tmp_path)])
+
+    assert result.exit_code == 0
+    assert "Mining 0 commit(s)" in result.output
+
+
+def test_init_bootstraps_git_and_chronos_storage(tmp_path) -> None:
+    """The explicit init command prepares both repository and local storage."""
+    result = CliRunner().invoke(app, ["init", str(tmp_path)])
+
+    assert result.exit_code == 0
+    assert (tmp_path / ".git").is_dir()
+    assert (tmp_path / ".chronos").is_dir()
+
+
+def test_run_prompts_for_groq_api_key_when_missing(monkeypatch) -> None:
+    """Run mode should not silently fall back when no Groq key is configured."""
+    monkeypatch.delenv("GROQ_API_KEY", raising=False)
+    monkeypatch.setattr("chronos.cli.sys.stdin.isatty", lambda: True)
+    monkeypatch.setattr("chronos.cli.typer.prompt", lambda *args, **kwargs: "gsk_test_key")
+
+    _ensure_groq_api_key()
+
+    assert os.environ["GROQ_API_KEY"] == "gsk_test_key"
+    monkeypatch.delenv("GROQ_API_KEY", raising=False)
+
+
+def test_run_prompts_even_when_groq_key_is_already_set(monkeypatch) -> None:
+    """Interactive run mode should re-confirm the key instead of reusing it silently."""
+    monkeypatch.setenv("GROQ_API_KEY", "existing-key")
+    monkeypatch.setattr("chronos.cli.sys.stdin.isatty", lambda: True)
+    seen_defaults = []
+
+    def fake_prompt(*args, **kwargs):
+        seen_defaults.append(kwargs.get("default"))
+        return "gsk_overridden_key"
+
+    monkeypatch.setattr("chronos.cli.typer.prompt", fake_prompt)
+
+    _ensure_groq_api_key()
+
+    assert seen_defaults == ["existing-key"]
+    assert os.environ["GROQ_API_KEY"] == "gsk_overridden_key"
+    monkeypatch.delenv("GROQ_API_KEY", raising=False)
+
+
 def test_mock_provider_filters_sentence_fragments() -> None:
     """MockProvider must not emit incomplete sentences as engineering memories."""
     import json
@@ -122,6 +187,8 @@ def test_doctor_reports_readiness(monkeypatch, tmp_path) -> None:
 
     subprocess.run(["git", "init"], cwd=tmp_path, check=True, capture_output=True)
     monkeypatch.chdir(tmp_path)
+    for key in ("GROQ_API_KEY", "GEMINI_API_KEY", "OPENAI_API_KEY"):
+        monkeypatch.delenv(key, raising=False)
 
     result = CliRunner().invoke(app, ["doctor"], catch_exceptions=False, env={})
 
@@ -139,6 +206,8 @@ def test_status_reports_provider_mode(monkeypatch, tmp_path) -> None:
 
     subprocess.run(["git", "init"], cwd=tmp_path, check=True, capture_output=True)
     monkeypatch.chdir(tmp_path)
+    for key in ("GROQ_API_KEY", "GEMINI_API_KEY", "OPENAI_API_KEY"):
+        monkeypatch.delenv(key, raising=False)
 
     result = CliRunner().invoke(app, ["status"], catch_exceptions=False, env={})
 
@@ -155,7 +224,7 @@ def test_help_includes_examples() -> None:
     assert "Examples:" in result.output
     assert "chronos index ." in result.output
     assert "chronos run --dry-run" in result.output
-    assert "init" not in result.output
+    assert "init" in result.output
 
 
 def test_index_shows_useful_memory_preview(monkeypatch) -> None:

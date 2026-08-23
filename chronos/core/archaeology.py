@@ -7,6 +7,17 @@ from dataclasses import dataclass
 import git
 
 
+def ensure_repository(repo_path: str) -> git.Repo:
+    """Open the nearest repository, initializing ``repo_path`` when needed."""
+    try:
+        return git.Repo(repo_path, search_parent_directories=True)
+    except (git.exc.InvalidGitRepositoryError, git.exc.NoSuchPathError):
+        try:
+            return git.Repo.init(repo_path)
+        except (git.exc.GitError, OSError) as exc:
+            raise ValueError(f"Unable to initialize a Git repository at: {repo_path}") from exc
+
+
 @dataclass(frozen=True, slots=True)
 class RawCommitContext:
     """The Git metadata and file-level changes associated with one commit."""
@@ -27,10 +38,7 @@ class ArchaeologyEngine:
         Raises:
             ValueError: If ``repo_path`` is not within a valid Git repository.
         """
-        try:
-            self.repo = git.Repo(repo_path, search_parent_directories=True)
-        except git.exc.InvalidGitRepositoryError as exc:
-            raise ValueError(f"Not a valid Git repository: {repo_path}") from exc
+        self.repo = ensure_repository(repo_path)
 
     def mine_commits(self, max_commits: int = 50) -> list[RawCommitContext]:
         """Return up to ``max_commits`` commits, newest first, with file diffs.
@@ -49,6 +57,11 @@ class ArchaeologyEngine:
         if max_commits < 0:
             raise ValueError("max_commits must be zero or greater")
         if max_commits == 0:
+            return []
+        # A repository created with `git init` has an unborn HEAD until its
+        # first commit. GitPython's default iter_commits() tries to resolve
+        # that HEAD and raises instead of yielding an empty history.
+        if not self.repo.head.is_valid():
             return []
 
         contexts: list[RawCommitContext] = []

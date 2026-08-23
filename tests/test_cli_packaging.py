@@ -24,10 +24,12 @@ def test_detect_project_resolves_git_root(tmp_path: Path) -> None:
     assert _detect_project(str(nested_path)) == tmp_path.resolve()
 
 
-def test_detect_project_rejects_non_git_directory(tmp_path: Path) -> None:
-    """A clear error should be raised for a non-repository workspace."""
-    with pytest.raises(ValueError, match="Git repository"):
-        _detect_project(str(tmp_path))
+def test_detect_project_initializes_non_git_directory(tmp_path: Path) -> None:
+    """First use creates a repository for a normal project directory."""
+    project_path = _detect_project(str(tmp_path))
+
+    assert project_path == tmp_path.resolve()
+    assert (tmp_path / ".git").is_dir()
 
 
 def test_pyproject_exposes_chronos_console_script() -> None:

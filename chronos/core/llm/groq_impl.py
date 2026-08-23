@@ -9,15 +9,17 @@ from groq import Groq
 from .provider import LLMProvider
 
 
+DEFAULT_GROQ_MODEL = "openai/gpt-oss-120b"
+
+
 class GroqProvider(LLMProvider):
     """Use Groq chat completions for memory extraction and Q&A."""
-
-    model = "llama-3.3-70b-versatile"
 
     def __init__(self) -> None:
         """Create a Groq client using ``GROQ_API_KEY`` from the environment."""
         if not os.environ.get("GROQ_API_KEY"):
             raise ValueError("GROQ_API_KEY must be set to use GroqProvider")
+        self.model = os.environ.get("GROQ_MODEL", DEFAULT_GROQ_MODEL).strip() or DEFAULT_GROQ_MODEL
         self.client = Groq()
 
     def extract_memories(self, system_prompt: str, content: str) -> str:

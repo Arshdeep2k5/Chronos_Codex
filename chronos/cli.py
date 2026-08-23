@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections import Counter
 from pathlib import Path
+import os
 from threading import Event, Thread
 import signal
 import subprocess
@@ -11,13 +12,11 @@ import time
 import sys
 
 import typer
-from git import Repo
-from git.exc import InvalidGitRepositoryError, NoSuchPathError
 from rich.console import Console
 from rich.panel import Panel
 from rich.table import Table
 
-from chronos.core.archaeology import ArchaeologyEngine
+from chronos.core.archaeology import ArchaeologyEngine, ensure_repository
 from chronos.core.context_engine import ContextEngine, ContextRequest
 from chronos.core.evidence.base import EvidenceBuffer
 from chronos.core.evidence.filesystem_collector import FileSystemCollector
@@ -68,17 +67,33 @@ def _build_query_engine(
 
 
 def _detect_project(path: str = ".") -> Path:
-    """Resolve a workspace path to its Git working-tree root."""
-    try:
-        repository = Repo(path, search_parent_directories=True)
-    except (InvalidGitRepositoryError, NoSuchPathError) as exc:
-        raise ValueError(
-            "Chronos must be run inside a Git repository. Initialize Git first "
-            "or run the command from an existing project."
-        ) from exc
+    """Resolve a workspace path, creating its Git repository on first use."""
+    repository = ensure_repository(path)
     if repository.working_tree_dir is None:
         raise ValueError("Chronos does not support bare Git repositories.")
     return Path(repository.working_tree_dir).resolve()
+
+
+def _ensure_groq_api_key() -> None:
+    """Prompt for a Groq API key when run mode needs one but none is configured."""
+    existing_key = os.environ.get("GROQ_API_KEY")
+    if not sys.stdin.isatty():
+        if existing_key:
+            return
+        raise typer.BadParameter(
+            "GROQ_API_KEY must be set before starting Chronos in run mode."
+        )
+    api_key = typer.prompt(
+        "Enter your Groq API key",
+        default=existing_key,
+        hide_input=True,
+        show_default=False,
+    ).strip()
+    if not api_key:
+        raise typer.BadParameter(
+            "GROQ_API_KEY must be set before starting Chronos in run mode."
+        )
+    os.environ["GROQ_API_KEY"] = api_key
 
 
 def _startup_message(project_path: Path, memory_loaded: bool, mode: str) -> str:
@@ -348,6 +363,11 @@ def run(
     if commit and dry_run:
         console.print("[bold red]Use either --commit or --dry-run, not both.[/bold red]")
         raise typer.Exit(code=2)
+    try:
+        _ensure_groq_api_key()
+    except typer.BadParameter as exc:
+        console.print(f"[bold red]{exc}[/bold red]")
+        raise typer.Exit(code=1) from exc
 
     memory_database = project_path / ".chronos" / "chronos.db"
     memory_loaded = memory_database.exists()
@@ -462,10 +482,16 @@ def _reserved_command(command_name: str) -> None:
     )
 
 
-@app.command(hidden=True)
-def init() -> None:
-    """Reserve project initialization for a future release."""
-    _reserved_command("init")
+@app.command()
+def init(path: str = typer.Argument(".")) -> None:
+    """Initialize Git and Chronos storage for a project."""
+    try:
+        project_path = _detect_project(path)
+        _storage_paths(project_path)
+    except ValueError as exc:
+        console.print(f"[bold red]{exc}[/bold red]")
+        raise typer.Exit(code=1) from exc
+    console.print(f"[bold green]Chronos initialized[/bold green] in {project_path}")
 
 
 @app.command()

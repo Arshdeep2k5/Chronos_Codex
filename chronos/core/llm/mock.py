@@ -154,6 +154,15 @@ class MockProvider(LLMProvider):
         more nuanced extractions.  Set GROQ_API_KEY, GEMINI_API_KEY, or
         OPENAI_API_KEY to enable semantic extraction.
         """
+        # Activity synthesis uses this same interface with a different JSON
+        # contract than memory extraction.
+        if "engineering activity" in system_prompt.lower():
+            return json.dumps(
+                {
+                    "summary": "Recorded an engineering activity from repository evidence.",
+                    "intent_reasoning": "The activity was synthesized from the supplied repository evidence.",
+                }
+            )
         memories = _extract_from_content(content)
         return json.dumps({"memories": memories})
 

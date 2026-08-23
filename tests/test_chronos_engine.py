@@ -5,6 +5,7 @@ from __future__ import annotations
 from concurrent.futures import ThreadPoolExecutor
 import json
 from pathlib import Path
+from types import SimpleNamespace
 import sys
 
 # The repository's package root is one level above this test module.
@@ -242,9 +243,79 @@ def test_mock_llm_provider() -> None:
         assert isinstance(mem["statement"], str) and len(mem["statement"]) > 0
         assert 0.0 <= mem["confidence_score"] <= 1.0
 
+    synthesis = json.loads(
+        provider.extract_memories(
+            "You synthesize raw developer-work evidence into one engineering activity.",
+            "repository evidence",
+        )
+    )
+    assert set(synthesis) == {"summary", "intent_reasoning"}
+    assert all(isinstance(value, str) and value for value in synthesis.values())
+
     answer = provider.answer_question("system", "context", "question")
     assert isinstance(answer, str)
     assert "mock mode" in answer
+
+
+def test_groq_provider_defaults_to_supported_model(monkeypatch) -> None:
+    """GroqProvider should default to a supported production model."""
+    from chronos.core.llm import groq_impl
+
+    monkeypatch.setenv("GROQ_API_KEY", "test-key")
+    monkeypatch.delenv("GROQ_MODEL", raising=False)
+
+    captured: dict[str, object] = {}
+
+    class FakeCompletions:
+        def create(self, **kwargs):
+            captured["kwargs"] = kwargs
+            return SimpleNamespace(
+                choices=[
+                    SimpleNamespace(
+                        message=SimpleNamespace(content='{"memories": []}')
+                    )
+                ]
+            )
+
+    class FakeGroq:
+        def __init__(self) -> None:
+            self.chat = SimpleNamespace(completions=FakeCompletions())
+
+    monkeypatch.setattr(groq_impl, "Groq", FakeGroq)
+
+    provider = groq_impl.GroqProvider()
+    provider.extract_memories("system", "content")
+
+    assert provider.model == "openai/gpt-oss-120b"
+    assert captured["kwargs"]["model"] == "openai/gpt-oss-120b"
+
+
+def test_groq_provider_honors_model_override(monkeypatch) -> None:
+    """Operators should be able to pin a different Groq model without code changes."""
+    from chronos.core.llm import groq_impl
+
+    monkeypatch.setenv("GROQ_API_KEY", "test-key")
+    monkeypatch.setenv("GROQ_MODEL", "qwen/qwen3.6-27b")
+
+    class FakeCompletions:
+        def create(self, **kwargs):
+            return SimpleNamespace(
+                choices=[
+                    SimpleNamespace(
+                        message=SimpleNamespace(content='{"memories": []}')
+                    )
+                ]
+            )
+
+    class FakeGroq:
+        def __init__(self) -> None:
+            self.chat = SimpleNamespace(completions=FakeCompletions())
+
+    monkeypatch.setattr(groq_impl, "Groq", FakeGroq)
+
+    provider = groq_impl.GroqProvider()
+
+    assert provider.model == "qwen/qwen3.6-27b"
 
 
 def test_mock_provider_selection_keeps_cli_output_clean(monkeypatch, capsys) -> None:
