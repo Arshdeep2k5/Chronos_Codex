@@ -29,6 +29,9 @@ class RawCommitContext:
     diffs: dict[str, str]
 
 
+_MAX_DIFF_BYTES_PER_FILE = 100_000
+
+
 class ArchaeologyEngine:
     """Extract commit-level context from a local Git repository."""
 
@@ -97,8 +100,13 @@ class ArchaeologyEngine:
 
             patch = diff.diff
             if isinstance(patch, bytes):
+                if len(patch) > _MAX_DIFF_BYTES_PER_FILE:
+                    patch = patch[:_MAX_DIFF_BYTES_PER_FILE] + b"\n[Diff truncated due to size limit.]"
                 diffs[file_path] = patch.decode("utf-8", errors="replace")
             else:
-                diffs[file_path] = str(patch)
+                patch_str = str(patch)
+                if len(patch_str) > _MAX_DIFF_BYTES_PER_FILE:
+                    patch_str = patch_str[:_MAX_DIFF_BYTES_PER_FILE] + "\n[Diff truncated due to size limit.]"
+                diffs[file_path] = patch_str
 
         return diffs

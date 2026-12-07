@@ -27,9 +27,11 @@ from chronos.core.query import QueryEngine
 from chronos.core.reasoning import ReasoningEngine
 from chronos.core.synthesizer import ActivitySynthesizer
 from chronos.memory.models import EngineeringMemory, MemoryType
+from chronos.config.cli import config_app
 from chronos.memory.schema import MemoryStore
 from chronos.utils.prompts import ANSWER_PROMPT
 from chronos.utils.renderer import ContextRenderer
+from chronos.core.telemetry import ExecutionTelemetry
 
 app = typer.Typer(
     help=(
@@ -44,6 +46,7 @@ app = typer.Typer(
     ),
     rich_markup_mode="markdown",
 )
+app.add_typer(config_app, name="config", help="Manage Chronos configuration and credentials.")
 console = Console()
 
 
@@ -77,7 +80,7 @@ def _detect_project(path: str = ".") -> Path:
 def _ensure_groq_api_key() -> None:
     """Prompt for a Groq API key when run mode needs one but none is configured."""
     existing_key = os.environ.get("GROQ_API_KEY")
-    if not sys.stdin.isatty():
+    if not (sys.stdin and getattr(sys.stdin, "isatty", lambda: False)()):
         if existing_key:
             return
         raise typer.BadParameter(
@@ -94,6 +97,221 @@ def _ensure_groq_api_key() -> None:
             "GROQ_API_KEY must be set before starting Chronos in run mode."
         )
     os.environ["GROQ_API_KEY"] = api_key
+
+
+def _render_mock_warning_banner() -> None:
+    """Display an explicit, non-silent warning banner when running in MockProvider mode."""
+    lines = [
+        "[bold yellow][!] MOCK MODE ACTIVE (OFFLINE)[/bold yellow]",
+        "",
+        "Chronos is operating with [bold]MockProvider[/bold] because live AI credentials are not configured.",
+        "Responses are generated from local deterministic heuristics rather than a live LLM.",
+        "",
+        "[bold]To activate live AI responses:[/bold]",
+        "  * Run: [bold cyan]chronos config provider[/bold cyan] (interactive setup)",
+        "  * Or set an environment variable:",
+        "      [dim]export GEMINI_API_KEY=\"AIza...\"[/dim]    (Google Gemini Pro/Flash)",
+        "      [dim]export GROQ_API_KEY=\"gsk_...\"[/dim]       (Groq Llama 3.3 70B)",
+        "      [dim]export OPENAI_API_KEY=\"sk-...\"[/dim]      (OpenAI GPT-4o)",
+    ]
+    console.print(
+        Panel(
+            "\n".join(lines),
+            title="[yellow]Offline Mode Warning[/yellow]",
+            border_style="yellow",
+        )
+    )
+
+
+def _run_onboarding_wizard(project_path: Path) -> None:
+    """Clean interactive onboarding wizard for first run when no credentials exist."""
+    from chronos.config import ConfigManager
+    from chronos.config.models import (
+        DEFAULT_MODELS,
+        RECOMMENDED_MODELS,
+        SUPPORTED_PROVIDERS,
+    )
+
+    console.print(
+        Panel(
+            "[bold cyan]Welcome to Chronos![/bold cyan]\n\n"
+            "No LLM provider is currently configured for engineering memory extraction.\n"
+            "Configure a provider now to power intelligent memory synthesis and Q&A.",
+            title="Initial Setup Wizard",
+            border_style="cyan",
+        )
+    )
+
+    console.print("[bold]Step 1/3: Choose an LLM Provider:[/bold]")
+    console.print("  [cyan]1) Gemini[/cyan]   (Recommended: Gemini 1.5 Pro, 2.5 Pro, 2.0 Flash)")
+    console.print("  [cyan]2) Groq[/cyan]     (High-speed: Llama 3.3 70B, Mixtral)")
+    console.print("  [cyan]3) OpenAI[/cyan]   (GPT-4o, GPT-4o-mini)")
+    console.print("  [cyan]4) Mock[/cyan]     (Offline simulation / no API key required)")
+
+    choice = typer.prompt("Select a provider [1-4 or name]", default="1").strip().lower()
+    provider_map = {"1": "gemini", "2": "groq", "3": "openai", "4": "mock"}
+    selected_provider = provider_map.get(choice, choice)
+    if selected_provider not in SUPPORTED_PROVIDERS:
+        console.print(f"[yellow]Invalid selection '{choice}', defaulting to Gemini.[/yellow]")
+        selected_provider = "gemini"
+
+    mgr = ConfigManager(repo_path=project_path)
+
+    if selected_provider == "mock":
+        mgr.set_active_provider("mock", scope="global")
+        console.print(
+            Panel(
+                "[green][OK] Mock mode activated.[/green]\nChronos will operate in offline simulation mode.",
+                title="Configuration Saved",
+                border_style="green",
+            )
+        )
+        return
+
+    # Step 2: Prompt for API Key
+    console.print(f"\n[bold]Step 2/3: Enter {selected_provider.title()} API Key:[/bold]")
+    api_key = typer.prompt(
+        f"API key for {selected_provider.title()}",
+        hide_input=True,
+    ).strip()
+    if not api_key:
+        console.print("[yellow]No API key entered. Falling back to Mock mode.[/yellow]")
+        mgr.set_active_provider("mock", scope="global")
+        return
+
+    # Step 3: Model Selection
+    recs = RECOMMENDED_MODELS.get(selected_provider, [])
+    default_model = DEFAULT_MODELS.get(selected_provider, "default-model")
+    console.print(f"\n[bold]Step 3/3: Choose Model for {selected_provider.title()}:[/bold]")
+    for idx, m in enumerate(recs, start=1):
+        is_default = " [dim](default)[/dim]" if m == default_model else ""
+        console.print(f"  {idx}) {m}{is_default}")
+    console.print(f"  {len(recs) + 1}) Custom model name")
+
+    model_choice = typer.prompt("Select model number or press Enter for default", default="1").strip()
+    if model_choice.isdigit() and 1 <= int(model_choice) <= len(recs):
+        selected_model = recs[int(model_choice) - 1]
+    elif model_choice.isdigit() and int(model_choice) == len(recs) + 1:
+        selected_model = typer.prompt("Enter custom model name").strip()
+    elif model_choice in recs:
+        selected_model = model_choice
+    else:
+        selected_model = default_model
+
+    # Persist choices globally and update process environment
+    mgr.set_active_provider(selected_provider, scope="global")
+    mgr.set_api_key(selected_provider, api_key, scope="global")
+    mgr.set_model(selected_provider, selected_model, scope="global")
+    os.environ[f"{selected_provider.upper()}_API_KEY"] = api_key
+
+    console.print(
+        Panel(
+            f"[bold green][OK] Configuration Saved Successfully![/bold green]\n\n"
+            f"* Provider: [bold cyan]{selected_provider}[/bold cyan]\n"
+            f"* Model:    [bold cyan]{selected_model}[/bold cyan]\n"
+            f"* Location: [dim]{mgr.global_config_path}[/dim]\n\n"
+            "Starting Chronos daemon...",
+            title="Setup Complete",
+            border_style="green",
+        )
+    )
+
+
+def _ensure_provider_credentials(project_path: Path) -> None:
+    """Ensure valid credentials exist for the active provider; prompt or onboard as needed."""
+    from chronos.config import get_config, ConfigManager
+
+    config = get_config(repo_path=project_path)
+    active = config.active_provider
+    active_origin = config.source_origins.get("active_provider", "default")
+    has_key = bool(config.active_api_key and config.active_api_key.strip())
+
+    # Case A: Active provider is a real LLM and has valid credentials
+    if active in ("gemini", "groq", "openai") and has_key:
+        return
+
+    # Case B: Active provider is explicitly configured as Mock
+    if active == "mock" and active_origin != "default":
+        return
+
+    # Check if any provider has credentials
+    has_any_keys = any(
+        bool(settings.api_key and settings.api_key.strip())
+        for p, settings in config.providers.items()
+        if p != "mock"
+    )
+
+    # Case C: Active provider is configured, but its specific API key is missing
+    if active in ("gemini", "groq", "openai") and not has_key:
+        key_env_var = f"{active.upper()}_API_KEY"
+        if not (sys.stdin and getattr(sys.stdin, "isatty", lambda: False)()):
+            raise typer.BadParameter(
+                f"{key_env_var} must be set before starting Chronos in run mode."
+            )
+        existing_key = os.environ.get(key_env_var)
+        api_key = typer.prompt(
+            f"Enter your {active.title()} API key",
+            default=existing_key,
+            hide_input=True,
+            show_default=False,
+        ).strip()
+        if not api_key:
+            raise typer.BadParameter(
+                f"{key_env_var} must be set before starting Chronos in run mode."
+            )
+        ConfigManager(repo_path=project_path).set_api_key(active, api_key, scope="global")
+        os.environ[key_env_var] = api_key
+        return
+
+    # Case D: First run / Unconfigured state (active is mock by default, no keys anywhere)
+    if active == "mock":
+        if not has_any_keys and active_origin == "default":
+            if not (sys.stdin and getattr(sys.stdin, "isatty", lambda: False)()):
+                raise typer.BadParameter(
+                    "No LLM provider credentials configured. Run 'chronos config' or set GEMINI_API_KEY / GROQ_API_KEY / OPENAI_API_KEY before starting Chronos in run mode."
+                )
+            _run_onboarding_wizard(project_path)
+            return
+        return
+
+
+def _extract_execution_telemetry(
+    response: Any,
+    provider: LLMProvider,
+    context: ContextResult | None = None,
+    rendered_context: str = "",
+) -> ExecutionTelemetry:
+    """Safely extract or construct ExecutionTelemetry with fallback resilience."""
+    telemetry = getattr(response, "telemetry", None)
+    if telemetry is None:
+        telemetry = getattr(provider, "last_telemetry", None)
+
+    if telemetry is None:
+        prov_name = _provider_name(provider).lower()
+        model_name = getattr(provider, "model", getattr(provider, "model_name", "unknown"))
+        telemetry = ExecutionTelemetry(
+            provider=prov_name,
+            model=str(model_name),
+        )
+
+    # Populate context telemetry if omitted by provider
+    if (
+        telemetry.context.retrieved_memories == 0
+        and telemetry.context.files_count == 0
+        and telemetry.context.git_diffs_count == 0
+    ):
+        if rendered_context:
+            from chronos.core.telemetry import parse_context_telemetry
+            telemetry.context = parse_context_telemetry(rendered_context)
+        elif context:
+            from chronos.core.telemetry import ContextTelemetry
+            telemetry.context = ContextTelemetry(
+                retrieved_memories=len(context.memories),
+                files_count=len(context.evidence.source_evidence),
+                git_diffs_count=len(context.evidence.git_evidence),
+            )
+
+    return telemetry
 
 
 def _startup_message(project_path: Path, memory_loaded: bool, mode: str) -> str:
@@ -139,11 +357,11 @@ def _status_panel_text(state: dict[str, object], project_name: str) -> str:
         "",
         f"State: {'[green]Running[/green]' if state['running'] else '[yellow]Stopped[/yellow]'}",
         f"{mode_label}: {state.get('mode') or 'collect'}",
-        f"PID: {state.get('pid') or '—'}",
-        f"Started: {state.get('started_at') or '—'}",
-        f"Last activity: {state.get('last_activity') or '—'}",
-        f"Last status: {state.get('last_status') or '—'}",
-        f"Last failure: {state.get('last_failure') or '—'}",
+        f"PID: {state.get('pid') or '-'}",
+        f"Started: {state.get('started_at') or '-'}",
+        f"Last activity: {state.get('last_activity') or '-'}",
+        f"Last status: {state.get('last_status') or '-'}",
+        f"Last failure: {state.get('last_failure') or '-'}",
         f"Provider mode: {state.get('provider_mode') or 'unknown'}",
         f"Buffered evidence: {state.get('buffered_evidence_count', 0)}",
     ]
@@ -183,21 +401,34 @@ def index(repo_path: str = typer.Argument(".")) -> None:
     query_engine = _build_query_engine(llm_provider, project_path)
     extractor = MemoryExtractor(query_engine.llm_provider)
     all_memories: list[EngineeringMemory] = []
+    start_time = time.perf_counter()
+    total_prompt_tokens = 0
+    total_completion_tokens = 0
+    total_tokens = 0
     try:
         commits = archaeology.mine_commits()
         total_commits = len(commits)
         console.print(f"[bold cyan]Stage 2/4:[/bold cyan] Mining {total_commits} commit(s)...")
         for index_count, commit in enumerate(commits, start=1):
             console.print(
-                f"[cyan]  • Commit {index_count}/{total_commits}[/cyan] {commit.commit_hash[:7]}"
+                f"[cyan]  * Commit {index_count}/{total_commits}[/cyan] {commit.commit_hash[:7]}"
             )
             extracted = extractor.process_commit(commit)
             if extracted:
                 console.print(f"[green]    extracted {len(extracted)} memory/memories[/green]")
             all_memories.extend(extracted)
+            last_telem = getattr(llm_provider, "last_telemetry", None)
+            if last_telem and last_telem.tokens:
+                total_prompt_tokens += last_telem.tokens.prompt_tokens
+                total_completion_tokens += last_telem.tokens.completion_tokens
+                total_tokens += last_telem.tokens.total_tokens
         console.print(f"[bold cyan]Stage 3/4:[/bold cyan] Indexing {len(all_memories)} extracted memories...")
         query_engine.index_memories(all_memories)
-        console.print("[bold cyan]Stage 4/4:[/bold cyan] Finished indexing.")
+        elapsed = max(0.0, time.perf_counter() - start_time)
+        console.print(
+            f"[bold cyan]Stage 4/4:[/bold cyan] Finished indexing in {elapsed:.2f}s "
+            f"([dim]Mining tokens: {total_prompt_tokens:,} prompt, {total_completion_tokens:,} completion, {total_tokens:,} total[/dim])."
+        )
     finally:
         query_engine.close()
 
@@ -214,8 +445,8 @@ def index(repo_path: str = typer.Argument(".")) -> None:
         console.print(
             Panel(
                 "Try next:\n"
-                f"• `chronos ask \"Why was {file_hint} changed?\"`\n"
-                f"• `chronos explain {file_hint}`",
+                f"* `chronos ask \"Why was {file_hint} changed?\"`\n"
+                f"* `chronos explain {file_hint}`",
                 title="Next Steps",
                 border_style="cyan",
             )
@@ -244,6 +475,8 @@ def index(repo_path: str = typer.Argument(".")) -> None:
 def explain(file_path: str) -> None:
     """Explain the recorded engineering history for a file."""
     llm_provider = get_llm_provider()
+    if _provider_name(llm_provider) == "Mock":
+        _render_mock_warning_banner()
     query_engine = _build_query_engine(llm_provider)
     try:
         context = ContextEngine(query_engine).generate_context(
@@ -279,9 +512,24 @@ def explain(file_path: str) -> None:
 
 
 @app.command()
-def ask(question: str) -> None:
+def ask(
+    question: str = typer.Argument(..., help="Question regarding codebase architecture, decisions, or constraints"),
+    show_context: bool = typer.Option(
+        False,
+        "--show-context",
+        help="Display full retrieved engineering context and evidence.",
+    ),
+    verbose: bool = typer.Option(
+        False,
+        "--verbose",
+        "-v",
+        help="Enable verbose diagnostics and display full retrieved context.",
+    ),
+) -> None:
     """Answer a question using semantically retrieved engineering history."""
     llm_provider = get_llm_provider()
+    if _provider_name(llm_provider) == "Mock":
+        _render_mock_warning_banner()
     query_engine = _build_query_engine(llm_provider)
     try:
         with console.status("[bold cyan]Searching engineering history..."):
@@ -294,6 +542,11 @@ def ask(question: str) -> None:
             )
     finally:
         query_engine.close()
+
+    telemetry = _extract_execution_telemetry(
+        answer, llm_provider, context=context, rendered_context=rendered_context
+    )
+
     console.print(
         Panel(
             answer,
@@ -301,13 +554,11 @@ def ask(question: str) -> None:
             border_style="green",
         )
     )
-    console.print(
-        Panel(
-            ContextRenderer.render_to_markdown(context),
-            title="Chronos Context",
-            border_style="cyan",
-        )
-    )
+    console.print(ContextRenderer.render_telemetry_badge(telemetry))
+
+    if show_context or verbose:
+        console.print(ContextRenderer.render_context_panel(rendered_context))
+
     if context.warnings:
         console.print(
             Panel(
@@ -320,9 +571,24 @@ def ask(question: str) -> None:
 
 
 @app.command()
-def codex(prompt: str) -> None:
+def codex(
+    prompt: str = typer.Argument(..., help="Code generation or editing prompt to enrich with engineering memory"),
+    show_context: bool = typer.Option(
+        False,
+        "--show-context",
+        help="Display full retrieved engineering context and evidence.",
+    ),
+    verbose: bool = typer.Option(
+        False,
+        "--verbose",
+        "-v",
+        help="Enable verbose diagnostics and display full retrieved context.",
+    ),
+) -> None:
     """Generate a response enriched with relevant engineering history."""
     llm_provider = get_llm_provider()
+    if _provider_name(llm_provider) == "Mock":
+        _render_mock_warning_banner()
     query_engine = _build_query_engine(llm_provider)
     try:
         with console.status(
@@ -331,11 +597,17 @@ def codex(prompt: str) -> None:
             context = ContextEngine(query_engine).generate_context(
                 ContextRequest(operation="edit", prompt=prompt)
             )
+            rendered_context = ContextRenderer.render_to_markdown(context)
             response = llm_provider.answer_question(
-                ANSWER_PROMPT, ContextRenderer.render_to_markdown(context), prompt
+                ANSWER_PROMPT, rendered_context, prompt
             )
     finally:
         query_engine.close()
+
+    telemetry = _extract_execution_telemetry(
+        response, llm_provider, context=context, rendered_context=rendered_context
+    )
+
     console.print(
         Panel(
             response,
@@ -343,6 +615,11 @@ def codex(prompt: str) -> None:
             border_style="green",
         )
     )
+    console.print(ContextRenderer.render_telemetry_badge(telemetry))
+
+    if show_context or verbose:
+        console.print(ContextRenderer.render_context_panel(rendered_context))
+
 
 
 @app.command()
@@ -364,7 +641,7 @@ def run(
         console.print("[bold red]Use either --commit or --dry-run, not both.[/bold red]")
         raise typer.Exit(code=2)
     try:
-        _ensure_groq_api_key()
+        _ensure_provider_credentials(project_path)
     except typer.BadParameter as exc:
         console.print(f"[bold red]{exc}[/bold red]")
         raise typer.Exit(code=1) from exc
@@ -425,12 +702,12 @@ def run(
                         lifecycle.note_buffered_evidence(len(buffer.get_buffered_items()))
                         if commit and not dry_run:
                             console.print(
-                                "[bold green]✓ Autonomous Git Commit created: "
+                                "[bold green][OK] Autonomous Git Commit created: "
                                 f"{activity.summary}[/bold green]"
                             )
                         else:
                             console.print(
-                                "[bold green]✓ Chronos synthesized activity: "
+                                "[bold green][OK] Chronos synthesized activity: "
                                 f"{activity.summary}[/bold green]"
                             )
                 stop_event.wait(1)

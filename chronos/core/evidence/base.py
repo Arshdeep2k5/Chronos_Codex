@@ -34,13 +34,18 @@ class EvidenceBuffer:
     # Collectors and synthesizers run on separate threads, so this buffer is
     # the synchronization boundary for in-memory evidence.
 
-    def __init__(self) -> None:
+    DEFAULT_MAX_CAPACITY = 2_000
+
+    def __init__(self, max_capacity: int = DEFAULT_MAX_CAPACITY) -> None:
+        self.max_capacity = max_capacity
         self._items: list[EvidenceItem] = []
         self._lock = Lock()
 
     def add_item(self, item: EvidenceItem) -> None:
-        """Append one normalized observation to the buffer."""
+        """Append one normalized observation to the buffer with eviction at max capacity."""
         with self._lock:
+            if len(self._items) >= self.max_capacity:
+                self._items.pop(0)
             self._items.append(item)
 
     def get_buffered_items(self) -> list[EvidenceItem]:

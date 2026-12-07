@@ -18,6 +18,8 @@ class _ProjectMetadata:
     version: str
     description: str
     readme: str
+    requires_python: str
+    dependencies: list[str]
 
 
 _ROOT = Path(__file__).resolve().parent
@@ -32,6 +34,8 @@ def _load_metadata() -> _ProjectMetadata:
         version=project["version"],
         description=project.get("description", ""),
         readme=project.get("readme", "README.md"),
+        requires_python=project.get("requires-python", ">=3.11"),
+        dependencies=list(project.get("dependencies", [])),
     )
 
 
@@ -66,7 +70,7 @@ def _iter_project_files() -> list[Path]:
     for path in _ROOT.rglob("*"):
         if not path.is_file():
             continue
-        if any(part in excluded for part in path.parts):
+        if any(part.lower() in excluded for part in path.parts):
             continue
         files.append(path)
     return files
@@ -95,15 +99,18 @@ def _dist_info_dir(metadata: _ProjectMetadata) -> str:
 
 
 def _metadata_contents(metadata: _ProjectMetadata) -> str:
-    return "\n".join(
-        [
-            "Metadata-Version: 2.1",
-            f"Name: {metadata.name}",
-            f"Version: {metadata.version}",
-            f"Summary: {metadata.description}",
-            "",
-        ]
-    )
+    lines = [
+        "Metadata-Version: 2.1",
+        f"Name: {metadata.name}",
+        f"Version: {metadata.version}",
+        f"Summary: {metadata.description}",
+    ]
+    if metadata.requires_python:
+        lines.append(f"Requires-Python: {metadata.requires_python}")
+    for dep in metadata.dependencies:
+        lines.append(f"Requires-Dist: {dep}")
+    lines.append("")
+    return "\n".join(lines)
 
 
 def _entry_points(metadata: _ProjectMetadata) -> str:
@@ -196,6 +203,7 @@ def build_sdist(sdist_directory, config_settings=None):
     source_root = staging / root_name
     source_root.mkdir(parents=True, exist_ok=True)
     _copy_source_tree_to_sdist(source_root)
+    (source_root / "PKG-INFO").write_text(_metadata_contents(metadata), encoding="utf-8")
     with tarfile.open(sdist_path, "w:gz") as tf:
         tf.add(source_root, arcname=root_name)
     for child in sorted(staging.rglob("*"), reverse=True):
@@ -205,3 +213,46 @@ def build_sdist(sdist_directory, config_settings=None):
             child.rmdir()
     staging.rmdir()
     return sdist_path.name
+
+
+def get_requires_for_build_editable(config_settings=None):  # noqa: D401
+    return []
+
+
+def prepare_metadata_for_build_editable(metadata_directory, config_settings=None):
+    return prepare_metadata_for_build_wheel(metadata_directory, config_settings)
+
+
+def build_editable(wheel_directory, config_settings=None, metadata_directory=None):
+    metadata = _load_metadata()
+    wheel_path = Path(wheel_directory) / _wheel_name(metadata)
+    dist_info = _dist_info_dir(metadata)
+    records: list[tuple[str, bytes]] = []
+
+    with zipfile.ZipFile(wheel_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        pth_name = f"{_distribution_name(metadata)}.pth"
+        pth_content = f"{_ROOT.as_posix()}\n".encode("utf-8")
+        zf.writestr(pth_name, pth_content)
+        records.append((pth_name, pth_content))
+
+        metadata_bytes = _metadata_contents(metadata).encode("utf-8")
+        wheel_bytes = _wheel_metadata(metadata).encode("utf-8")
+        entry_points_bytes = _entry_points(metadata).encode("utf-8")
+        zf.writestr(f"{dist_info}/METADATA", metadata_bytes)
+        zf.writestr(f"{dist_info}/WHEEL", wheel_bytes)
+        zf.writestr(f"{dist_info}/entry_points.txt", entry_points_bytes)
+
+        records.extend(
+            [
+                (f"{dist_info}/METADATA", metadata_bytes),
+                (f"{dist_info}/WHEEL", wheel_bytes),
+                (f"{dist_info}/entry_points.txt", entry_points_bytes),
+            ]
+        )
+
+        record_lines = [_record_line(path, data) for path, data in records]
+        record_lines.append(f"{dist_info}/RECORD,,")
+        zf.writestr(f"{dist_info}/RECORD", "\n".join(record_lines).encode("utf-8"))
+
+    return wheel_path.name
+

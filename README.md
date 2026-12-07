@@ -515,6 +515,7 @@ chronos [COMMAND] [ARGS]
 | `doctor` | — | Check repo readiness, provider status, and daemon state |
 | `diagnose` | — | Alias for `doctor` |
 | `stop` | — | Gracefully stop a running daemon |
+| `config` | `[provider \| show \| set ...]` | Manage Chronos provider configuration, keys, and telemetry |
 
 ### `chronos index`
 
@@ -665,13 +666,15 @@ Adding a new provider requires implementing these two methods and registering th
 ```
 chronos/
 ├── .env.example              # API key configuration template
+├── build_backend.py          # PEP 517 / PEP 660 compliant build backend
 ├── pyproject.toml            # Package metadata and entry points
 ├── requirements.txt          # Pinned runtime dependencies
 ├── docs/
-│   ├── ARCHITECTURE.md       # High-level system overview
-│   └── BUILD_SPEC.md         # Original design specification
+│   ├── audit_report.md       # Security audit, red-team & remediation report
+│   └── RED_TEAM_ANALYSIS.md  # Adversarial evaluation findings
 └── chronos/
-    ├── cli.py                # Typer CLI: index · ask · explain · run · status · stop
+    ├── cli.py                # Typer CLI: index · ask · explain · run · config · status · stop
+    ├── config/               # Provider configuration CLI & ConfigManager
     ├── core/
     │   ├── archaeology.py    # Git history mining (ArchaeologyEngine)
     │   ├── context_builder.py# Memory selection budget
@@ -755,6 +758,7 @@ Chronos is designed as a focused engineering memory middleware. Current architec
 - **Context budget:** Source evidence is bounded to 700 characters per file (2 files maximum). Git diff evidence is bounded to 1,200 characters per commit (2 commits maximum). These limits protect LLM context budgets.
 - **Duplicate suppression:** The `ReasoningEngine` detects existing active memories with 80% or greater token overlap and strengthens the existing record rather than creating a duplicate.
 - **Lexical fallback:** If ChromaDB is unavailable or times out (5-second threshold), `QueryEngine` falls back to scored lexical matching over the SQLite store. No query silently returns empty results.
+- **Concurrency, security & build hardening (`docs/audit_report.md`):** Uses SQLite WAL mode with `busy_timeout=5000`, atomic Chroma/SQLite rollback, `filelock`-guarded daemon PID lifecycle, case-insensitive dotfile path rejection, dynamic code-fence sanitization against indirect prompt injection, and PEP 517/660 editable wheel support (`build_backend.py`).
 
 ---
 

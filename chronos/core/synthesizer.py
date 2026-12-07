@@ -8,7 +8,7 @@ from pathlib import Path
 import subprocess
 import sys
 
-from rich.console import Console
+import re
 
 from chronos.core.evidence.base import EvidenceBuffer
 from chronos.core.evidence.boundary import ActivityBoundaryDetector
@@ -19,7 +19,14 @@ from chronos.core.reasoning import ReasoningEngine
 from chronos.memory.schema import MemoryStore
 
 logger = logging.getLogger(__name__)
-console = Console()
+
+_SECRET_PATTERN = re.compile(
+    r"(gsk_[A-Za-z0-9_-]+|sk-[A-Za-z0-9_-]+|AIza[A-Za-z0-9_-]+|Bearer\s+[A-Za-z0-9._-]+)"
+)
+
+
+def _sanitize_error(error_msg: str) -> str:
+    return _SECRET_PATTERN.sub("[REDACTED_SECRET]", str(error_msg))
 _SIGNIFICANT_FILE_BATCH_SIZE = 3
 _RUNTIME_PATH_PARTS = {
     ".chronos",
@@ -147,10 +154,7 @@ class ActivitySynthesizer:
                 if not isinstance(summary, str) or not isinstance(intent_reasoning, str):
                     raise ValueError("summary and intent_reasoning must be strings")
             except Exception as exc:
-                console.print(
-                    f"[bold red]Chronos synthesis provider error:[/bold red] {exc}"
-                )
-                logger.exception("Unable to synthesize evidence activity")
+                logger.error("Chronos synthesis provider error: %s", _sanitize_error(str(exc)))
                 continue
 
             activity_payload = {
@@ -193,8 +197,7 @@ class ActivitySynthesizer:
             )
         except (FileNotFoundError, subprocess.CalledProcessError) as exc:
             details = getattr(exc, "stderr", "") or str(exc)
-            console.print(f"[bold red]Chronos Git status error:[/bold red] {details}")
-            logger.warning("Unable to determine meaningful Git changes: %s", details)
+            logger.warning("Chronos Git status error: %s", details)
             return None
         return self._meaningful_paths_from_status(result.stdout)
 
@@ -228,29 +231,20 @@ class ActivitySynthesizer:
 
     def _tests_pass(self) -> bool:
         """Run the workspace test suite and report failures without raising."""
-        try:
-            result = subprocess.run(
-                ["pytest"],
-                cwd=self.workspace_path,
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-        except FileNotFoundError:
-            result = subprocess.run(
-                [sys.executable, "-m", "pytest"],
-                cwd=self.workspace_path,
-                capture_output=True,
-                text=True,
-                check=False,
-            )
+        result = subprocess.run(
+            [sys.executable, "-m", "pytest"],
+            cwd=self.workspace_path,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
 
         if result.returncode == 0:
             return True
 
         details = (result.stderr or result.stdout).strip()
-        console.print(
-            "[bold yellow]Chronos synthesis aborted: tests failed; evidence remains buffered.[/bold yellow]"
+        logger.warning(
+            "Chronos synthesis aborted: tests failed; evidence remains buffered."
         )
         if details:
             logger.warning("Automatic test verification failed: %s", details)
@@ -284,12 +278,12 @@ class ActivitySynthesizer:
             details = "\n".join(
                 part for part in ("Git stdout:\n" + stdout if stdout else "", "Git stderr:\n" + stderr if stderr else "") if part
             ) or str(exc)
-            console.print(
-                "[bold yellow]Chronos synthesis aborted: autonomous Git commit failed; "
-                "evidence remains buffered.[/bold yellow]"
+            logger.warning(
+                "Chronos synthesis aborted: autonomous Git commit failed; "
+                "evidence remains buffered."
             )
-            console.print(f"[yellow]{details}[/yellow]")
-            logger.warning("Automatic Git commit failed: %s", details)
+            if details:
+                logger.warning("%s", details)
             return False
         return True
 

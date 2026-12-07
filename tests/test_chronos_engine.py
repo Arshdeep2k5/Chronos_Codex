@@ -286,8 +286,8 @@ def test_groq_provider_defaults_to_supported_model(monkeypatch) -> None:
     provider = groq_impl.GroqProvider()
     provider.extract_memories("system", "content")
 
-    assert provider.model == "openai/gpt-oss-120b"
-    assert captured["kwargs"]["model"] == "openai/gpt-oss-120b"
+    assert provider.model == "llama-3.3-70b-versatile"
+    assert captured["kwargs"]["model"] == "llama-3.3-70b-versatile"
 
 
 def test_groq_provider_honors_model_override(monkeypatch) -> None:

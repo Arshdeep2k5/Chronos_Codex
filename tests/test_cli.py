@@ -3,12 +3,38 @@
 from __future__ import annotations
 
 import os
+from pathlib import Path
+import pytest
 
 from typer.testing import CliRunner
 
 from chronos.cli import app
 from chronos.cli import _ensure_groq_api_key
 from chronos.core.llm.mock import MockProvider
+
+
+@pytest.fixture(autouse=True)
+def clean_cli_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """Isolate configuration files and environment for CLI regression tests."""
+    global_dir = tmp_path / "global_chronos"
+    global_dir.mkdir(parents=True, exist_ok=True)
+    global_cfg = global_dir / "config.json"
+
+    monkeypatch.setenv("CHRONOS_CONFIG_DIR", str(global_dir))
+    monkeypatch.setenv("CHRONOS_GLOBAL_CONFIG_PATH", str(global_cfg))
+
+    for env_var in (
+        "CHRONOS_PROVIDER",
+        "CHRONOS_MODEL",
+        "GEMINI_API_KEY",
+        "GROQ_API_KEY",
+        "OPENAI_API_KEY",
+        "GEMINI_MODEL",
+        "GROQ_MODEL",
+        "OPENAI_MODEL",
+    ):
+        monkeypatch.delenv(env_var, raising=False)
+
 
 
 def test_index_accepts_optional_repository_path(monkeypatch) -> None:
@@ -198,6 +224,23 @@ def test_doctor_reports_readiness(monkeypatch, tmp_path) -> None:
     assert "Provider:" in result.output
     assert "Daemon:" in result.output
     assert "mock/offline" in result.output
+
+
+def test_diagnose_alias_matches_doctor(monkeypatch, tmp_path) -> None:
+    """chronos diagnose must function as an alias to chronos doctor with identical output."""
+    import subprocess
+
+    subprocess.run(["git", "init"], cwd=tmp_path, check=True, capture_output=True)
+    monkeypatch.chdir(tmp_path)
+    for key in ("GROQ_API_KEY", "GEMINI_API_KEY", "OPENAI_API_KEY"):
+        monkeypatch.delenv(key, raising=False)
+
+    doctor_res = CliRunner().invoke(app, ["doctor"], catch_exceptions=False, env={})
+    diagnose_res = CliRunner().invoke(app, ["diagnose"], catch_exceptions=False, env={})
+
+    assert doctor_res.exit_code == 0
+    assert diagnose_res.exit_code == 0
+    assert diagnose_res.output == doctor_res.output
 
 
 def test_status_reports_provider_mode(monkeypatch, tmp_path) -> None:

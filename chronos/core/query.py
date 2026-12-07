@@ -111,21 +111,39 @@ class QueryEngine:
         if self._storage_error:
             raise RuntimeError(f"Chronos storage is unavailable: {self._storage_error}")
 
+        saved_ids: list[str] = []
         for memory in memories:
             self.memory_store.save_memory(memory)
+            saved_ids.append(memory.id)
 
-        self.collection.upsert(
-            ids=[memory.id for memory in memories],
-            documents=[memory.statement for memory in memories],
-            metadatas=[
-                {
-                    "type": memory.type.value,
-                    "status": memory.status.value,
-                    "confidence_score": memory.confidence_score,
-                }
-                for memory in memories
-            ],
-        )
+        try:
+            self.collection.upsert(
+                ids=[memory.id for memory in memories],
+                documents=[memory.statement for memory in memories],
+                metadatas=[
+                    {
+                        "type": memory.type.value,
+                        "status": memory.status.value,
+                        "confidence_score": memory.confidence_score,
+                    }
+                    for memory in memories
+                ],
+            )
+        except Exception as exc:
+            logger.error("Chroma upsert failed; reconciling dual store: %s", exc)
+            for mid in saved_ids:
+                try:
+                    if hasattr(self.memory_store, "_connection"):
+                        self.memory_store._connection.execute(
+                            "DELETE FROM evidence_files WHERE memory_id = ?", (mid,)
+                        )
+                        self.memory_store._connection.execute(
+                            "DELETE FROM memories WHERE id = ?", (mid,)
+                        )
+                        self.memory_store._connection.commit()
+                except Exception as rollback_exc:
+                    logger.error("Failed to rollback memory %s: %s", mid, rollback_exc)
+            raise RuntimeError(f"Failed to synchronize memories to vector store: {exc}") from exc
 
     def explain_file(self, file_path: str) -> list[EngineeringMemory]:
         """Return memories for a file path, falling back to its base name."""
@@ -223,8 +241,14 @@ class QueryEngine:
         return "\n\n---\n\n".join(blocks)
 
     def close(self) -> None:
-        """Release the relational database connection."""
+        """Release the relational database connection and vector store resources."""
         self.memory_store.close()
+        if hasattr(self, "chroma_client") and self.chroma_client is not None:
+            if hasattr(self.chroma_client, "_system") and hasattr(self.chroma_client._system, "stop"):
+                try:
+                    self.chroma_client._system.stop()
+                except Exception:
+                    pass
 
     @staticmethod
     def _workspace_from_db_path(db_path: str) -> Path:

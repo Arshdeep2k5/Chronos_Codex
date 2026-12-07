@@ -4,7 +4,15 @@ from __future__ import annotations
 
 import json
 import re
+import time
 
+from chronos.core.telemetry import (
+    ContextTelemetry,
+    ExecutionTelemetry,
+    LLMResponse,
+    TokenUsage,
+    parse_context_telemetry,
+)
 from .provider import LLMProvider
 
 # ---------------------------------------------------------------------------
@@ -145,30 +153,58 @@ def _extract_from_content(content: str) -> list[dict]:
 class MockProvider(LLMProvider):
     """Offline provider: heuristic extraction, no fabrication, no network."""
 
+    def __init__(self, model: str = "mock-extractor", api_key: str | None = None) -> None:
+        """Initialize mock provider with model identifier and telemetry state."""
+        self.model = model or "mock-extractor"
+        self.last_telemetry: ExecutionTelemetry | None = None
+
     def extract_memories(self, system_prompt: str, content: str) -> str:
         """
         Extract engineering memories from *content* using keyword heuristics.
 
         Statements are drawn verbatim from the commit message and diff additions;
-        nothing is invented.  A real LLM provider will produce higher-quality,
-        more nuanced extractions.  Set GROQ_API_KEY, GEMINI_API_KEY, or
+        nothing is invented. A real LLM provider will produce higher-quality,
+        more nuanced extractions. Set GROQ_API_KEY, GEMINI_API_KEY, or
         OPENAI_API_KEY to enable semantic extraction.
         """
+        start_time = time.perf_counter()
         # Activity synthesis uses this same interface with a different JSON
         # contract than memory extraction.
         if "engineering activity" in system_prompt.lower():
-            return json.dumps(
+            result = json.dumps(
                 {
                     "summary": "Recorded an engineering activity from repository evidence.",
                     "intent_reasoning": "The activity was synthesized from the supplied repository evidence.",
                 }
             )
-        memories = _extract_from_content(content)
-        return json.dumps({"memories": memories})
+        else:
+            memories = _extract_from_content(content)
+            result = json.dumps({"memories": memories})
 
-    def answer_question(self, system_prompt: str, context: str, question: str) -> str:
+        latency = max(0.0, time.perf_counter() - start_time)
+        self.last_telemetry = ExecutionTelemetry(
+            provider="mock",
+            model=self.model,
+            latency_seconds=latency,
+            tokens=TokenUsage(prompt_tokens=0, completion_tokens=0, total_tokens=0),
+            context=ContextTelemetry(),
+        )
+        return result
+
+    def answer_question(self, system_prompt: str, context: str, question: str) -> LLMResponse:
         """Explain that semantic answers need a configured hosted provider."""
-        return (
+        start_time = time.perf_counter()
+        message = (
             "Chronos is running in mock mode, so it cannot synthesize a historical "
             "answer. Set GROQ_API_KEY, GEMINI_API_KEY, or OPENAI_API_KEY and try again."
         )
+        latency = max(0.0, time.perf_counter() - start_time)
+        telemetry = ExecutionTelemetry(
+            provider="mock",
+            model=self.model,
+            latency_seconds=latency,
+            tokens=TokenUsage(prompt_tokens=0, completion_tokens=0, total_tokens=0),
+            context=parse_context_telemetry(context),
+        )
+        self.last_telemetry = telemetry
+        return LLMResponse(message, telemetry=telemetry)

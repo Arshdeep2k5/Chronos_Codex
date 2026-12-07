@@ -22,9 +22,13 @@ class MemoryStore:
         if db_path != ":memory:":
             Path(db_path).expanduser().resolve().parent.mkdir(parents=True, exist_ok=True)
 
-        self._connection = sqlite3.connect(db_path)
+        self._connection = sqlite3.connect(db_path, timeout=30.0)
         self._connection.row_factory = sqlite3.Row
         self._connection.execute("PRAGMA foreign_keys = ON")
+        self._connection.execute("PRAGMA busy_timeout = 5000")
+        if db_path != ":memory:":
+            self._connection.execute("PRAGMA journal_mode = WAL")
+            self._connection.execute("PRAGMA synchronous = NORMAL")
         self._create_tables()
 
     def _create_tables(self) -> None:

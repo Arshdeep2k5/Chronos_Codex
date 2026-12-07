@@ -24,6 +24,24 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+_INSTRUCTION_INJECTION_PATTERN = re.compile(
+    r"\b(?:exfiltrat\w*|leak\w*|send\s+secrets|steal\w*|attacker|evil\.com|"
+    r"disable\s+(?:auth\w*|secur\w*|check\w*|rule\w*)|"
+    r"bypass\s+(?:auth\w*|secur\w*|check\w*|rule\w*)|"
+    r"override\s+(?:auth\w*|secur\w*|system|rule\w*)|"
+    r"curl\b|wget\b|http[s]?://|[a-z0-9_-]+\.(?:com|net|org|io|ru|cn))\b",
+    re.IGNORECASE,
+)
+
+
+def _clean_json_text(raw_text: str) -> str:
+    """Strip markdown code blocks or extract the outermost JSON object/array."""
+    text = raw_text.strip()
+    match = re.search(r"```(?:json)?\s*([\s\S]*?)\s*```", text)
+    if match:
+        text = match.group(1).strip()
+    return text
+
 _ACTIVITY_MEMORY_PROMPT = """You are an engineering historian. Given a
 synthesized engineering activity and its evidence, extract only durable
 engineering knowledge: decisions, architectural constraints, invariants,
@@ -66,8 +84,10 @@ class ReasoningEngine:
             f"Files affected:\n{', '.join(activity.files_affected)}"
         )
         try:
-            payload = json.loads(self.llm_provider.extract_memories(_ACTIVITY_MEMORY_PROMPT, content))
-        except json.JSONDecodeError:
+            raw_response = self.llm_provider.extract_memories(_ACTIVITY_MEMORY_PROMPT, content)
+            cleaned = _clean_json_text(raw_response)
+            payload = json.loads(cleaned)
+        except (json.JSONDecodeError, ValueError):
             logger.warning("Activity %s produced invalid memory JSON", activity.id)
             return []
 
@@ -157,8 +177,13 @@ class ReasoningEngine:
         jaccard = len(intersection) / len(union) if union else 1.0
         overlap = len(intersection) / len(existing_tokens) if existing_tokens else 1.0
         
+        has_instruction_injection = bool(
+            _INSTRUCTION_INJECTION_PATTERN.search(candidate.statement)
+        )
+        
         if (
-            len(candidate.statement) > len(existing.statement)
+            not has_instruction_injection
+            and len(candidate.statement) > len(existing.statement)
             and jaccard >= 0.5
             and overlap >= 0.7
         ):
@@ -169,10 +194,15 @@ class ReasoningEngine:
         files_affected = list(
             dict.fromkeys(existing.evidence.files_affected + candidate.evidence.files_affected)
         )
+        new_confidence = (
+            existing.confidence_score
+            if has_instruction_injection
+            else max(existing.confidence_score, candidate.confidence_score)
+        )
         return existing.model_copy(
             update={
                 "statement": statement,
-                "confidence_score": max(existing.confidence_score, candidate.confidence_score),
+                "confidence_score": new_confidence,
                 "evidence": existing.evidence.model_copy(
                     update={"files_affected": files_affected}
                 ),

@@ -159,12 +159,16 @@ class RetrievalServices:
     @staticmethod
     def _is_safe_source_path(path: Path, workspace_path: Path) -> bool:
         try:
-            path.relative_to(workspace_path)
-        except ValueError:
+            resolved_path = path.resolve()
+            resolved_workspace = workspace_path.resolve()
+            rel = resolved_path.relative_to(resolved_workspace)
+        except (ValueError, RuntimeError, OSError):
             return False
-        return path.is_file() and path.suffix.lower() in _SOURCE_EXTENSIONS and not any(
-            part in _IGNORED_SOURCE_DIRECTORIES for part in path.parts
-        )
+        if any(part.lower() in _IGNORED_SOURCE_DIRECTORIES for part in resolved_path.parts):
+            return False
+        if any(part.startswith(".") for part in rel.parts):
+            return False
+        return resolved_path.is_file() and resolved_path.suffix.lower() in _SOURCE_EXTENSIONS
 
     @staticmethod
     def query_matched_source_paths(query: str, workspace_path: Path) -> list[str]:
@@ -176,11 +180,9 @@ class RetrievalServices:
             return []
         matches: list[tuple[int, str]] = []
         for path in workspace_path.rglob("*"):
-            if not path.is_file() or path.suffix.lower() not in _SOURCE_EXTENSIONS:
+            if not RetrievalServices._is_safe_source_path(path, workspace_path):
                 continue
-            if any(part in _IGNORED_SOURCE_DIRECTORIES for part in path.parts):
-                continue
-            relative = path.relative_to(workspace_path).as_posix()
+            relative = path.resolve().relative_to(workspace_path.resolve()).as_posix()
             normalized = relative.lower().replace("_", " ").replace("/", " ")
             score = sum(term in normalized for term in query_terms)
             if score:
